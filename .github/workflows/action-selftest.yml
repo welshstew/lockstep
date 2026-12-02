@@ -1,4 +1,4 @@
-# The published GitHub Action, run for real: welshstew/lockstep@<release> against two throwaway
+# The published GitHub Action, run for real (also on pull requests): welshstew/lockstep@<release> against two throwaway
 # Vault dev servers in this job, logged in with this job's own GitHub OIDC token.
 #
 # - A signed baseline (lockstep baseline update --sign, with a key made for this run) accepts the
