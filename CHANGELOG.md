@@ -5,6 +5,25 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-02
+
+The first stable release. Lockstep compares, inspects and syncs secrets across HashiCorp Vault (Community and Enterprise) and OpenBao, from the web UI, the command line, a Helm-installed CronJob or the GitHub Action, without showing values unless you ask. This release adds Vault Enterprise licences to the configuration overview and the certificate expiry dashboard, tests the whole suite against Vault Enterprise, and refreshes the base images for security fixes.
+
+**What 1.0 means:** from here on, [Semantic Versioning](https://semver.org/) covers the parts you build on:
+- the command line: commands, options, exit codes, and the JSON, YAML, SARIF and CSV reports;
+- the files Lockstep reads and writes: baselines, waivers, profiles, plans and exports;
+- configuration: the `LOCKSTEP_*` settings and the Helm chart's values;
+- the GitHub Action's inputs and outputs;
+- the HTTP API in [docs/api.md](docs/api.md).
+
+A change that breaks any of these comes only in a major version, with upgrade notes here. The web UI's layout isn't covered.
+
+**Upgrading from 0.12:** nothing to change.
+
+### Security
+
+- **Base images:** the latest Red Hat Hardened Image builds, with fixes for high-severity OpenSSL (CVE-2026-107494, CVE-2026-120665, CVE-2026-123780) and PAM (CVE-2026-137898) issues.
+
 ### Added
 
 - **Vault Enterprise licence in the configuration overview:**

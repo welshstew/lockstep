@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 0.12.0
-appVersion: "0.12.0"
+version: 1.0.0
+appVersion: "1.0.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,20 +17,16 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:0.12.0
+      image: ghcr.io/welshstew/lockstep:1.0.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
+    - kind: changed
+      description: "1.0.0, the first stable release: Semantic Versioning now covers the chart's values, the CLI, file formats and the HTTP API"
+    - kind: security
+      description: "Base images rebuilt on the latest Red Hat Hardened Images (OpenSSL and PAM fixes)"
     - kind: added
-      description: "Several approvers: plans.approvals and vaults[].approvals go up to 5, counted by Vault entity"
-    - kind: added
-      description: "Approver groups by Vault policy (plans.approverPolicies, vaults[].approverPolicies)"
-    - kind: added
-      description: "exportProtection and vaults[].exportProtection limit how exports are encrypted (key, passphrase, age, teams)"
-    - kind: added
-      description: "driftCheck.requireSigned and waiversSignature; the job gets plans.trustedKeys to check signed baselines and waivers"
-    - kind: added
-      description: "App: Only for (plan audience) in the UI, a Matrix baseline from an export file with accepted drift, and a Connections list on Browse and Matrix"
+      description: "App: Vault Enterprise licence (expiry, days left, features) in the configuration overview and on the certificate expiry dashboard"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

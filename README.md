@@ -40,7 +40,7 @@ Compare **KV v2 secrets engines** across HashiCorp Vault clusters, or across two
 - **Value tools.** Each value is identified by its content: base64, PEM, DER, **X.509 certificates and chains** (validated link by link), **PKCS#12**, **JKS / JCEKS** keystores, keys, CSRs, images, ZIP/JAR, PDF… Inspect one or both sides, compare certificates field by field, preview images, download files.
 - **Last-updated metadata.** When each secret was written and when each key last changed (worked out from KV v2 versions), never part of the comparison.
 - **Sign in your way.** Token, userpass, LDAP, **OIDC redirect** (the same flow as the Vault UI), **JWT**, or the pod's **Kubernetes service account** with a mount and role you choose.
-- **Configuration drift.** Two Vaults' versions, secrets engines and auth methods compared side by side, tuning and auth configuration included (secrets left out), with engine roles and keys and system settings: audit devices, password policies, token roles, quotas, MFA, plugins and identity entities. `lockstep config compare` makes it a CI check.
+- **Configuration drift.** Two Vaults' versions, secrets engines and auth methods compared side by side, tuning and auth configuration included (secrets left out), with engine roles and keys and system settings: audit devices, password policies, token roles, quotas, MFA, plugins and identity entities. For Vault Enterprise, each side's licence expiry and features too. `lockstep config compare` makes it a CI check.
 - **Developer tools.** A **Transit playground** (encrypt, decrypt, rewrap, sign, verify, HMAC), **database credentials** generated from a role, and **leases** to browse, renew or revoke, all with your own sign-in.
 - **Guardrails per Vault.** A Vault can be read-only in Lockstep, limited to some paths, changed only through approved plans, or kept from plain exports (or allowed only some kinds of encryption, such as a team's age keys), on top of Vault's own policies. `LOCKSTEP_READ_ONLY` turns the whole installation into a look-only tool.
 - **Observable and audited.** Every write, approval and export is audit-logged with the actor's Vault entity, never a value; shown values can be logged too. Prometheus metrics, structured logs with request IDs, sign-in throttling and browser security headers.
@@ -80,16 +80,16 @@ This starts two dev-mode Vaults filled with demo data, Dex as an OIDC provider, 
 ## Deploy
 
 ```sh
-helm upgrade --install lockstep oci://ghcr.io/welshstew/charts/lockstep --version 0.12.0 \
+helm upgrade --install lockstep oci://ghcr.io/welshstew/charts/lockstep --version 1.0.0 \
   -n lockstep --create-namespace -f my-values.yaml
 ```
 
-Or run the container anywhere: `ghcr.io/welshstew/lockstep:0.12.0` (amd64 and arm64, signed with cosign, with an SBOM and build provenance; see [releases](https://github.com/welshstew/lockstep/releases)).
+Or run the container anywhere: `ghcr.io/welshstew/lockstep:1.0.0` (amd64 and arm64, signed with cosign, with an SBOM and build provenance; see [releases](https://github.com/welshstew/lockstep/releases)).
 
 For the command line, install from GitHub (it isn't on PyPI yet) or use the same image with `--entrypoint lockstep`. See [Command line: install](docs/cli.md#install):
 
 ```sh
-pipx install "git+https://github.com/welshstew/lockstep@v0.12.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.0.0#subdirectory=backend"
 ```
 
 A hardened chart: non-root, read-only filesystem, a session key kept across upgrades, optional Ingress, NetworkPolicy and Kubernetes auth. See [Deploying on Kubernetes](docs/kubernetes.md) and the [chart README](charts/lockstep/README.md).
@@ -111,10 +111,11 @@ A hardened chart: non-root, read-only filesystem, a session key kept across upgr
 
 ## Status and roadmap
 
-**Working:** comparison, copying, a command-line interface (reports and apply), value tools, last-updated metadata, comparison profiles (path mapping, value rewrites and ignore rules, suggested from both sides), a certificate expiry dashboard, all sign-in methods (token, userpass/LDAP, OIDC redirect, Kubernetes), a Helm chart tested in a real cluster, and in CI security scanning, chart checks and browser end-to-end tests.
+**Stable since 1.0.0.** [Semantic Versioning](https://semver.org/) covers the command line (commands, options, exit codes, reports), the files Lockstep reads and writes (baselines, waivers, profiles, plans, exports), the `LOCKSTEP_*` settings and Helm values, the GitHub Action, and the [HTTP API](docs/api.md). Breaking changes come only in a major version, with upgrade notes in the [changelog](CHANGELOG.md).
 
-**Possible next steps:**
-1. **Four-eyes rule for sync plans:** optionally require the person applying a plan to be someone other than its creator (plans already record who made them)
+**Tested against** Vault 2.2, and Vault 1.21 for the policy matcher's 1.x rules, on every change; OpenBao 2.7 every week and with `make test-openbao`; Vault Enterprise 2.2 with `make test-enterprise` (it needs a licence, so not in CI). Pull requests run the backend and browser end-to-end tests, security scanning and chart checks; a GitHub workflow tries the published Action against real Vaults.
+
+**Possible next steps:** [connection probes](docs/proposals/connection-probes.md), which would check that database, LDAP and HTTP credentials stored in Vault still log in. Ideas and requests are welcome as [issues](https://github.com/welshstew/lockstep/issues).
 
 ## Licence
 

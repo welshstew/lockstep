@@ -92,7 +92,7 @@ Every response carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-r
 The server log goes to **stderr**. Each line has a UTC timestamp, the level, the logger and a request ID:
 
 ```
-2026-11-25T17:00:47.668Z INFO    lockstep [-] Lockstep 0.12.0 starting; log level info, format text
+2026-11-25T17:00:47.668Z INFO    lockstep [-] Lockstep 1.0.0 starting; log level info, format text
 2026-11-25T17:00:47.668Z INFO    lockstep [-] preset Vault 0: Vault A at http://vault-a:8200
 2026-11-25T17:01:03.120Z INFO    lockstep.auth [c1e02a51] sign-in to Vault A as alice (userpass) failed: Vault said 400: invalid username or password
 2026-11-25T17:01:03.121Z INFO    lockstep.http [c1e02a51] POST /api/connections 401 18ms client 203.0.113.7

@@ -16,7 +16,7 @@ From [promotion-governance.md](docs/proposals/promotion-governance.md).
 
 From [continuous-drift.md](docs/proposals/continuous-drift.md).
 
-- [x] **Try the GitHub Action on real GitHub:** `welshstew/lockstep@v0.12.0` passed its first real run on 2026-11-27 (`action-selftest` workflow: OIDC login, signed baseline, SARIF upload, an edited baseline refused). The pull request comment is still untried.
+- [x] **Try the GitHub Action on real GitHub:** `welshstew/lockstep@v0.12.0` passed its first real run on 2026-11-27 (`action-selftest` workflow: OIDC login, signed baseline, SARIF upload, an edited baseline refused). The pull request comment works too (2026-12-02, a throwaway pull request): one comment, updated in place by a second run, with no values.
 - [x] **Sign drift baselines** (and waivers) with the plan key: `--sign`, `baseline sign`, `waivers sign`, `--require-signed`.
 - [ ] **Scheduling inside the app** (phase 7). It was skipped: the chart's `driftCheck` CronJob and CI cover scheduled checks.
 
