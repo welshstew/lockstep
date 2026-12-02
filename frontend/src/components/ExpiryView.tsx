@@ -127,6 +127,14 @@ export function ExpiryView({ targets, onInspect, readOnly = false }: { targets: 
               <span className="tile-n">{result.certificates.length}</span><span className="tile-l">All certificates</span>
             </button>
           </div>
+          {(result.licences ?? []).map((l) => (
+            <div key={`lic${l.side}`} className={`notice licence-line ${l.error ? "info" : l.state === "expired" ? "error" : l.state === "warn" ? "warn" : "info"}`}>
+              <span className={`scope ${l.side}`}>{labels[l.side]}</span> Vault Enterprise licence:{" "}
+              {l.error ? l.error
+                : l.state === "expired" ? <>expired on {l.expires?.slice(0, 10)}{l.terminates && l.terminates > (l.expires ?? "") ? `; Vault stops working on ${l.terminates.slice(0, 10)}` : ""}</>
+                : <>expires on {l.expires?.slice(0, 10)}{l.expires ? <span className="subtle"> ({relativeTime(l.expires)})</span> : null}</>}
+            </div>
+          ))}
           {result.sides.map((s) => (s.denied.length > 0 || s.truncated || s.unreadable > 0) && (
             <div key={s.side} className="notice warn">
               {labels[s.side]}: {s.denied.length > 0 && `couldn't list ${s.denied.join(", ")}. `}

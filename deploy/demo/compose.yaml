@@ -40,7 +40,7 @@ services:
   caddy:
     <<: *common
     # Red Hat Hardened Image, Caddy v2.11 (multi-arch digest)
-    image: registry.access.redhat.com/hi/caddy:2@sha256:cdda0b6b135826ddbe666a62661499ca36c6207b60793a5313d0045b53197d10
+    image: registry.access.redhat.com/hi/caddy:2@sha256:263b865264b6a3b4333c2779ccbf642039ba3025e3b59d25863e2d8f6670c186
     environment:
       DEMO_HOST: ${DEMO_HOST:?}
       LOGIN_HOST: ${LOGIN_HOST:?}
@@ -138,7 +138,7 @@ services:
 
   dex:
     <<: *common
-    image: registry.access.redhat.com/hi/dex@sha256:f7093894e9a19324cef296c8e9c3886351ce65fc02d1e37fc5e1727224c3a5b5
+    image: registry.access.redhat.com/hi/dex@sha256:89603c4296f787a98640b51b52c84fcad4a296332d310fb1d9c083d848994c6b
     user: "65532"
     command: ["serve", "/etc/dex/config.yaml"]
     volumes:
@@ -150,7 +150,7 @@ services:
   postgres:
     <<: *common
     # Red Hat Hardened Image, PostgreSQL 17.10 (multi-arch index digest)
-    image: registry.access.redhat.com/hi/postgresql:17@sha256:15c059088a4610479c834988fac91ecf8ef38c848604de52f55346401d74f0a4
+    image: registry.access.redhat.com/hi/postgresql:17@sha256:36025026fbe0cf389c983c6e61af5393b7c5dbfbc2e8df3352008c28bf14bef9
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       POSTGRES_DB: orders

@@ -304,6 +304,12 @@ def seed_ldap_secrets(v: Vault) -> None:
     if "directory/" in mounts:
         v.req("DELETE", "sys/mounts/directory")
     v.req("POST", "sys/mounts/directory", {"type": "ldap", "description": "Directory service accounts"})
+    # Vault Enterprise won't take roles before the engine is configured (Community does); writing
+    # the configuration doesn't contact the directory
+    if "missing plugin configuration" in v.c.post("directory/role/lockstep-probe", json={}).text:
+        v.req("POST", "directory/config", {"binddn": "cn=vault,ou=services,dc=example,dc=internal", "bindpass": "dev-only",
+                                           "url": "ldap://ldap.example.internal", "skip_static_role_import_rotation": True})
+    v.c.delete("directory/role/lockstep-probe")
     v.req("POST", "directory/role/dev-users", {
         "creation_ldif": "dn: cn={{.Username}},ou=users,dc=example,dc=internal\nobjectClass: person\n",
         "deletion_ldif": "dn: cn={{.Username}},ou=users,dc=example,dc=internal\nchangetype: delete\n",

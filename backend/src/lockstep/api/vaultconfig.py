@@ -5,7 +5,7 @@ entities) compared across two Vaults.
 Read-only. Sensitive fields (passwords, keys, client secrets) are never compared or shown, even
 when Vault returns them: each is reported as "not compared" with its name only.
 
-  GET  /api/config/overview?conn_id=   version, seal, HA and replication status
+  GET  /api/config/overview?conn_id=   version, edition, seal, HA, replication and (Enterprise) licence
   POST /api/config/compare             mounts and auth methods of two Vaults, field by field
   GET  /api/config/profiles            shared configuration profiles (LOCKSTEP_CONFIG_PROFILES)
 
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -240,6 +241,59 @@ def pair(left: dict[str, dict], right: dict[str, dict], profile: ConfigProfile |
 product = product_of  # Vault or OpenBao (shared with the policy explainer)
 
 
+# Vault Enterprise build tags after "+ent" in the version (2.2.2+ent.hsm.fips1403)
+BUILD_TAGS = {"hsm": "HSM", "fips1402": "FIPS 140-2", "fips1403": "FIPS 140-3"}
+LICENCE_WARN_DAYS = 30
+
+
+def edition(version: str | None) -> str | None:
+    """"Enterprise", "Enterprise HSM FIPS 140-3"…, from the version string; None if not Enterprise."""
+    v = str(version or "")
+    if "+ent" not in v:
+        return None
+    tags = [t for t in v.split("+ent", 1)[1].split(".") if t]
+    return " ".join(["Enterprise", *(BUILD_TAGS.get(t, t) for t in tags)])
+
+
+def _when(s: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")) if s else None
+    except ValueError:
+        return None
+
+
+def licence_of(status: dict, now: datetime | None = None) -> dict | None:
+    """The licence from GET sys/license/status (Vault 1.8+, autoloaded): expiry, days left, state
+    ("ok", "warn" under LICENCE_WARN_DAYS, "expired") and features. Never the licence id."""
+    data = status.get("data") or {}
+    lic = data.get("autoloaded") or data.get("persisted_autoload")
+    if not isinstance(lic, dict):
+        return None
+    expires, terminates = _when(lic.get("expiration_time")), _when(lic.get("termination_time"))
+    out: dict[str, Any] = {"expires": expires.isoformat() if expires else None,
+                           "terminates": terminates.isoformat() if terminates else None,
+                           "features": sorted(str(f) for f in lic.get("features") or []),
+                           "days_left": None, "state": "ok"}
+    if expires:
+        days = (expires - (now or datetime.now(timezone.utc))).total_seconds() / 86400
+        out["days_left"] = int(days // 1)
+        out["state"] = "expired" if days <= 0 else "warn" if days < LICENCE_WARN_DAYS else "ok"
+    return out
+
+
+def licence_warning(lic: dict | None) -> str | None:
+    if not lic or lic.get("error") or not lic.get("expires"):
+        return None
+    day = lic["expires"][:10]
+    if lic["state"] == "expired":
+        stop = f"; Vault stops working on {lic['terminates'][:10]}" if lic.get("terminates") and lic["terminates"] > lic["expires"] else ""
+        return f"Its Vault Enterprise licence expired on {day}{stop}."
+    if lic["state"] == "warn":
+        n = lic["days_left"]
+        return f"Its Vault Enterprise licence expires in {n} day{'' if n == 1 else 's'} ({day})."
+    return None
+
+
 async def overview(v: VaultClient) -> dict:
     async def get(path: str):
         try:
@@ -250,7 +304,8 @@ async def overview(v: VaultClient) -> dict:
     seal, leader, repl, ui = await asyncio.gather(get("sys/seal-status"), get("sys/leader"), get("sys/replication/status"),
                                                   get("sys/internal/ui/mounts"))
     out: dict[str, Any] = {
-        "product": product(seal, ui), "version": seal.get("version"), "cluster_name": seal.get("cluster_name"), "sealed": seal.get("sealed"),
+        "product": product(seal, ui), "version": seal.get("version"), "edition": edition(seal.get("version")),
+        "cluster_name": seal.get("cluster_name"), "sealed": seal.get("sealed"),
         "seal_type": seal.get("type"), "storage_type": seal.get("storage_type"),
         "ha_enabled": leader.get("ha_enabled"), "performance_standby": leader.get("performance_standby"),
     }
@@ -259,6 +314,12 @@ async def overview(v: VaultClient) -> dict:
         out["replication"] = None
     else:
         out["replication"] = {k: (data.get(k) or {}).get("mode") for k in ("dr", "performance") if data.get(k)}
+    # The licence: Vault Enterprise only (Community and OpenBao have none)
+    out["licence"] = None
+    if out["edition"]:
+        st = await get("sys/license/status")
+        out["licence"] = ({"error": "can't read (needs read on sys/license/status)" if st.get("_status") == 403 else st["_error"]}
+                          if "_error" in st else licence_of(st) or {"error": "no autoloaded licence reported"})
     return out
 
 
@@ -582,6 +643,9 @@ async def run_compare(lv: VaultClient, rv: VaultClient, profile: ConfigProfile |
     for p in system:
         p["type"] = SYSTEM_LABEL.get(p["path"].split("/")[0], p["path"].split("/")[0])
         p["system"] = False
+    for o, sys_ in ((lo, ls), (ro, rs)):
+        if w := licence_warning(o.get("licence")):
+            sys_["warnings"].insert(0, w)
     lc["missing"] += lmiss + ls["missing"]
     rc["missing"] += rmiss + rs["missing"]
     summary = {s: sum(p["status"] == s for p in mounts + auth + engines + system if not p["system"])

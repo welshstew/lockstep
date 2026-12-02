@@ -59,7 +59,7 @@ def test_configuration_across_namespaces(client):
     mounts = {p["path"]: p for p in out["mounts"]}
     assert mounts["app-config/"]["status"] == "different"  # the description names the namespace
     assert [f["field"] for f in mounts["app-config/"]["fields"]] == ["description"]
-    assert out["overview"]["left"]["product"] == "OpenBao"
+    assert out["overview"]["left"]["product"] in ("OpenBao", "Vault Enterprise")  # make test-openbao or test-enterprise
 
 
 def test_namespace_picker_lists_children_and_opens_one(client):

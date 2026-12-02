@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import type { ConfigCompare, ConfigPair, PolicyProfile, VaultOverview } from "../types";
+import type { ConfigCompare, ConfigPair, PolicyProfile, VaultLicence, VaultOverview } from "../types";
 import type { CompareSides } from "./PolicyCompare";
 import { AccessApply } from "./AccessApply";
 import type { AccessChanges } from "../types";
@@ -16,14 +16,40 @@ function copyable(source: Source, p: ConfigPair, to: "left" | "right"): boolean 
 const LABEL: Record<ConfigPair["status"], string> = { equal: "Equal", different: "Different", left_only: "Left only", right_only: "Right only" };
 const show = (v: unknown) => (v === undefined || v === null ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
 
+/** The licence's expiry and features: Vault Enterprise only */
+function Licence({ lic, other }: { lic: VaultLicence; other?: VaultLicence | null }) {
+  if (lic.error) return <dd className="subtle">{lic.error}</dd>;
+  const day = lic.expires?.slice(0, 10) ?? "—";
+  const n = lic.days_left;
+  const left = n === null || n === undefined ? "" : lic.state === "expired" ? "expired" : `${n} day${n === 1 ? "" : "s"} left`;
+  const mine = lic.features ?? [];
+  const theirs = other && !other.error ? other.features ?? [] : null;
+  const only = theirs ? mine.filter((f) => !theirs.includes(f)) : [];
+  const missing = theirs ? theirs.filter((f) => !mine.includes(f)) : [];
+  const differs = theirs !== null && (other?.expires?.slice(0, 10) !== lic.expires?.slice(0, 10) || only.length + missing.length > 0);
+  return (
+    <dd className={`licence${differs ? " differs" : ""}`}>
+      <span className={`licence-state ${lic.state ?? "ok"}`} title={lic.terminates && lic.terminates !== lic.expires ? `Vault stops working on ${lic.terminates.slice(0, 10)}` : undefined}>
+        {lic.state === "expired" ? `expired ${day}` : `expires ${day}`}{left && lic.state !== "expired" ? ` (${left})` : ""}
+      </span>
+      <details className="licence-features">
+        <summary>{mine.length} feature{mine.length === 1 ? "" : "s"}{only.length ? `, ${only.length} only here` : ""}{missing.length ? `, ${missing.length} missing` : ""}</summary>
+        <ul>{mine.map((f) => <li key={f} className={only.includes(f) ? "only" : undefined}>{f}</li>)}
+          {missing.map((f) => <li key={f} className="missing">{f} (not licensed here)</li>)}</ul>
+      </details>
+    </dd>
+  );
+}
+
 function Overview({ o, label, side, other }: { o: VaultOverview; label: string; side: "left" | "right"; other: VaultOverview }) {
   const diff = (k: keyof VaultOverview) => (JSON.stringify(o[k]) !== JSON.stringify(other[k]) ? " differs" : "");
   return (
     <div className={`card overview ${side}`}>
       <div className={`scope ${side}`}>{label}</div>
       <dl>
-        <dt>Product</dt><dd className={diff("product")}>{o.product ?? "—"}</dd>
+        <dt>Product</dt><dd className={diff("product")}>{o.product ?? "—"}{o.edition && o.edition !== "Enterprise" && <span className="badge edition" title="Vault Enterprise build">{o.edition.replace(/^Enterprise /, "")}</span>}</dd>
         <dt>Version</dt><dd className={`mono${diff("version")}`}>{o.version ?? "—"}</dd>
+        {o.licence && <><dt>Licence</dt><Licence lic={o.licence} other={other.licence} /></>}
         <dt>Cluster</dt><dd className="mono">{o.cluster_name ?? "—"}</dd>
         <dt>Sealed</dt><dd className={diff("sealed")}>{o.sealed === null ? "—" : o.sealed ? "yes" : "no"}</dd>
         <dt>Seal</dt><dd className={`mono${diff("seal_type")}`}>{o.seal_type ?? "—"}</dd>

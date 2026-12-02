@@ -7,7 +7,14 @@ the image, the Helm chart and the app share one version.
 
 ### Added
 
-- **A self-test of the published GitHub Action** (`.github/workflows/action-selftest.yml`): `welshstew/lockstep@v0.12.0` against two throwaway Vault dev servers in the job, logged in with the job's own OIDC token, with a signed baseline. It must report exactly the new drift and upload SARIF, and must refuse the baseline once it's edited. It runs when the action changes, or on demand.
+- **Vault Enterprise licence in the configuration overview:**
+  - A **Licence** row per side gives the expiry date and days left, warns under 30 days and after expiry, and lists the licensed features, marking those only one side has.
+  - Read from `sys/license/status`; the licence id is never shown. It reads "can't read" without the right, and isn't shown for Vault Community or OpenBao.
+  - HSM and FIPS builds get an edition badge next to the product.
+  - `lockstep config compare` prints the licence of each side, and warns when one runs out.
+  - The **Certificate expiry** dashboard shows a line for each Enterprise Vault scanned with its licence expiry, in warning colours under 30 days and once expired.
+- **Vault Enterprise in the dev stack:** `make test-enterprise` runs the backend and browser tests with Vault Enterprise 2.2.2 standing in for Vault B, namespaces included. It needs a licence in `.env` (`VAULT_LICENSE`); without it nothing changes.
+- **A self-test of the published GitHub Action** (`.github/workflows/action-selftest.yml`): `welshstew/lockstep@v0.12.0` against two throwaway Vault dev servers in the job, logged in with the job's own OIDC token, with a signed baseline. It must report exactly the new drift and upload SARIF, and must refuse the baseline once it's edited. It runs when the action changes, or on demand. On a pull request it also checks that the action comments the report, and that a second run updates that comment instead of adding another.
 
 ## [0.12.0] - 2026-11-27
 

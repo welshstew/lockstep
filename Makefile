@@ -1,4 +1,4 @@
-.PHONY: up up-k8s down test test-k8s test-openbao e2e chart-check helm-test screenshots scan scan-clean bump-base-images pin-scanner-images
+.PHONY: up up-k8s down test test-k8s test-openbao test-enterprise e2e chart-check helm-test screenshots scan scan-clean bump-base-images pin-scanner-images
 
 up:            ## start the local stack
 	podman compose up --build -d
@@ -26,11 +26,24 @@ e2e:           ## browser end-to-end tests (Playwright) -> reports/e2e (junit + 
 
 test-openbao:  ## backend and browser tests with OpenBao 2.7 standing in for Vault B (then back to Vault B)
 	podman compose --profile openbao up -d --wait openbao
+	podman compose build seed  # app depends on the seed: build it first, or a stale seed image runs
 	VAULT_B_HOST=openbao VAULT_B_BROWSER_URL=http://localhost:8210 podman compose up -d --build --force-recreate app
 	VAULT_B_HOST=openbao podman compose run --rm --build seed
 	@rc=0; VAULT_B_HOST=openbao podman compose --profile test run --rm --build --no-deps tests pytest -q -p no:cacheprovider \
 	    --deselect tests/test_k8s_auth.py || rc=$$?; \
 	  VAULT_B_HOST=openbao podman compose --profile e2e run --rm --build --no-deps e2e pytest -q -p no:cacheprovider tests \
+	    -k "not kubernetes" || rc=$$?; \
+	  podman compose up -d --force-recreate app && podman compose run --rm seed >/dev/null; exit $$rc
+
+test-enterprise:  ## backend and browser tests with Vault Enterprise 2.2 standing in for Vault B (VAULT_LICENSE in .env)
+	@grep -q '^VAULT_LICENSE=.' .env 2>/dev/null || { echo "Put a Vault Enterprise licence in .env as VAULT_LICENSE=… (docs/proposals/vault-enterprise.md)"; exit 2; }
+	podman compose --profile enterprise up -d --wait vault-ent
+	podman compose build seed  # app depends on the seed: build it first, or a stale seed image runs
+	VAULT_B_HOST=vault-ent VAULT_B_BROWSER_URL=http://localhost:8202 podman compose up -d --build --force-recreate app
+	VAULT_B_HOST=vault-ent podman compose run --rm --build seed
+	@rc=0; VAULT_B_HOST=vault-ent podman compose --profile test run --rm --build --no-deps tests pytest -q -p no:cacheprovider \
+	    --deselect tests/test_k8s_auth.py || rc=$$?; \
+	  VAULT_B_HOST=vault-ent podman compose --profile e2e run --rm --build --no-deps e2e pytest -q -p no:cacheprovider tests \
 	    -k "not kubernetes" || rc=$$?; \
 	  podman compose up -d --force-recreate app && podman compose run --rm seed >/dev/null; exit $$rc
 

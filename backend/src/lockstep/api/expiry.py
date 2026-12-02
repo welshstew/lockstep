@@ -91,10 +91,39 @@ class SideStats(BaseModel):
     unreadable: int  # secrets that couldn't be read (permissions)
 
 
+class LicenceRow(BaseModel):
+    """A Vault Enterprise licence, once per Vault scanned (not shown for Community or OpenBao)."""
+    side: Literal["left", "right"]
+    expires: str | None = None
+    terminates: str | None = None
+    days_left: int | None = None
+    state: str | None = None  # ok | warn | expired
+    error: str | None = None  # couldn't read it
+
+
 class ExpiryOut(BaseModel):
     certificates: list[CertRow]
     locked: list[LockedRow]
     sides: list[SideStats]
+    licences: list[LicenceRow] = []
+
+
+async def _licence(v, side: str) -> LicenceRow | None:
+    """The licence of a Vault Enterprise; None for any other server."""
+    from .vaultconfig import edition, licence_of
+    try:
+        seal = await v.request("GET", "sys/seal-status")
+    except VaultError:
+        return None
+    if not edition(seal.get("version")):
+        return None
+    try:
+        lic = licence_of(await v.request("GET", "sys/license/status"))
+    except VaultError as e:
+        return LicenceRow(side=side, error="can't read (needs read on sys/license/status)" if e.status == 403 else e.message)
+    if not lic:
+        return LicenceRow(side=side, error="no autoloaded licence reported")
+    return LicenceRow(side=side, expires=lic["expires"], terminates=lic["terminates"], days_left=lic["days_left"], state=lic["state"])
 
 
 def _cn(name: x509.Name) -> str:
@@ -311,6 +340,16 @@ async def scan(body: ExpiryRequest, session: SessionData, settings: Settings) ->
 
         yield progress("done", total, total)
 
+    licences: list[LicenceRow] = []
+    seen_vaults: set[str] = set()
+    for s, conn in zip(body.sides, conns):  # the licence is per cluster: once per Vault
+        if conn.url in seen_vaults:
+            continue
+        seen_vaults.add(conn.url)
+        async with client_for(conn, settings) as v:
+            if lic := await _licence(v, s.side):
+                licences.append(lic)
+
     if body.include_pki:
         seen: set[tuple[str, str | None]] = set()
         for s, conn in zip(body.sides, conns):
@@ -322,7 +361,7 @@ async def scan(body: ExpiryRequest, session: SessionData, settings: Settings) ->
                 rows += await _pki_rows(v, s.side, conn.id)
 
     rows.sort(key=lambda r: (r.not_after, r.side, r.path, r.key))
-    yield {"result": ExpiryOut(certificates=rows, locked=locked, sides=stats)}
+    yield {"result": ExpiryOut(certificates=rows, locked=locked, sides=stats, licences=licences)}
 
 
 @router.post("/expiry", response_model=ExpiryOut)

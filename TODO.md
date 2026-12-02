@@ -16,13 +16,13 @@ From [promotion-governance.md](docs/proposals/promotion-governance.md).
 
 From [continuous-drift.md](docs/proposals/continuous-drift.md).
 
-- [ ] **Try the GitHub Action on real GitHub** (`uses: welshstew/lockstep@v0.12.0`). It's tested locally, but has never run in a GitHub workflow.
+- [x] **Try the GitHub Action on real GitHub:** `welshstew/lockstep@v0.12.0` passed its first real run on 2026-11-27 (`action-selftest` workflow: OIDC login, signed baseline, SARIF upload, an edited baseline refused). The pull request comment is still untried.
 - [x] **Sign drift baselines** (and waivers) with the plan key: `--sign`, `baseline sign`, `waivers sign`, `--require-signed`.
 - [ ] **Scheduling inside the app** (phase 7). It was skipped: the chart's `driftCheck` CronJob and CI cover scheduled checks.
 
 ## Vault Enterprise and the dev stack
 
-- [ ] **Licence expiry** ([vault-enterprise.md](docs/proposals/vault-enterprise.md)). This is blocked until there's an Enterprise licence to test with. Namespaces are done and tested on OpenBao.
+- [x] **Licence expiry** ([vault-enterprise.md](docs/proposals/vault-enterprise.md)): a Licence row in the configuration overview and the CLI, tested against Vault Enterprise 2.2.2 with `make test-enterprise`. Namespaces are tested there too.
 - [x] **Move the dev stack to Vault 2.x** ([vault-2-dev-stack.md](docs/proposals/vault-2-dev-stack.md)): 2.2.2, with `vault-legacy` (1.21.4) for the 1.x matcher rules. The screenshots follow in their own PR.
 
 ## Ideas, not started

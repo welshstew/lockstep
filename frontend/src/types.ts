@@ -404,6 +404,9 @@ export interface ExpiryResult {
   locked: { side: "left" | "right"; path: string; key: string; container: string; reason: string }[];
   sides: { side: "left" | "right"; mount: string; prefix: string; secrets: number; values: number;
            denied: string[]; truncated: boolean; unreadable: number }[];
+  /** Vault Enterprise licences, once per Vault scanned */
+  licences?: { side: "left" | "right"; expires?: string | null; terminates?: string | null; days_left?: number | null;
+               state?: "ok" | "warn" | "expired" | null; error?: string | null }[];
 }
 
 export interface Rewrite {
@@ -883,6 +886,16 @@ export interface VaultOverview {
   version: string | null; cluster_name: string | null; sealed: boolean | null; seal_type: string | null;
   storage_type: string | null; ha_enabled: boolean | null; performance_standby: boolean | null;
   replication: Record<string, string> | null;
+  /** "Enterprise", "Enterprise HSM FIPS 140-3"… from the version; null for Community and OpenBao */
+  edition?: string | null;
+  /** Vault Enterprise only (null otherwise): from sys/license/status, never the licence id */
+  licence?: VaultLicence | null;
+}
+export interface VaultLicence {
+  expires?: string | null; terminates?: string | null; days_left?: number | null;
+  state?: "ok" | "warn" | "expired"; features?: string[];
+  /** Couldn't read it (no right on sys/license/status, say) */
+  error?: string;
 }
 export interface ConfigPair {
   path: string; right_path?: string | null; mapped_to?: string; type: string | null; system: boolean; status: "equal" | "different" | "left_only" | "right_only";

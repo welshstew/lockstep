@@ -2,9 +2,10 @@
 
 import re
 
+import httpx
 from playwright.sync_api import expect
 
-from conftest import choose_mount, sign_in_userpass
+from conftest import VAULT_B, choose_mount, sign_in_userpass
 
 
 def test_expiry_dashboard(page):
@@ -23,6 +24,13 @@ def test_expiry_dashboard(page):
     buckets = sum(int(t.locator(".tile-n").inner_text()) for t in page.locator(".tile").all()[:4])
     assert buckets == total  # every certificate is in exactly one bucket
     assert total >= 20
+    # Vault Enterprise as Vault B (make test-enterprise): a line for its licence; none for Vault A
+    lines = page.locator(".licence-line")
+    if "+ent" in str(httpx.get(f"{VAULT_B}/v1/sys/seal-status", timeout=5).json().get("version")):
+        expect(lines).to_have_count(1)
+        expect(lines).to_contain_text("Vault Enterprise licence")
+    else:
+        expect(lines).to_have_count(0)
 
     # keystores opened with their sibling password key
     expect(table).to_contain_text("opened with “keystore.password”")

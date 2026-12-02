@@ -4,6 +4,7 @@
 # - A signed baseline (lockstep baseline update --sign, with a key made for this run) accepts the
 #   seeded drift; a secret written afterwards is new drift. The action must report exactly that,
 #   upload SARIF, and write its summary.
+# - On a pull request it must comment the report, and a second run must update that comment in place.
 # - The same baseline, edited after signing, must make the action stop with exit code 2.
 #
 # Nothing here reaches a real Vault: the Vaults live and die with the job, and the JWT role only
@@ -14,12 +15,15 @@ on:
   push:
     branches: [main]
     paths: [action.yml, .github/workflows/action-selftest.yml, backend/src/lockstep/cli/github_action.py]
+  pull_request:
+    paths: [action.yml, .github/workflows/action-selftest.yml, backend/src/lockstep/cli/github_action.py]
   workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write          # the OIDC token Vault's JWT auth takes
   security-events: write   # SARIF upload (code scanning)
+  pull-requests: write     # the drift comment
 
 env:
   RELEASE: v0.12.0         # the action and CLI version under test
@@ -28,6 +32,8 @@ env:
 
 jobs:
   released-action:
+    # A pull request from a fork gets no OIDC token or write access: only this repository's own
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     services:
       vault-a:
@@ -108,7 +114,7 @@ jobs:
           baseline: base.json
           require-signed: "true"
           trusted-keys: ${{ env.TRUSTED }}
-          comment: "false"
+          comment: ${{ github.event_name == 'pull_request' }}
           fail-on-drift: "false"
 
       - name: It found exactly the new drift
@@ -124,6 +130,60 @@ jobs:
           jq -e '[.runs[0].results[] | select(.level == "error") | .locations[0].physicalLocation.artifactLocation.uri] | .[0] | test("new-flag")' "$DIR/drift.sarif"
           grep -q "signed by selftest" "$DIR/drift.md" || grep -rq "new-flag" "$DIR/drift.md"
           ! grep -rq "pw-a\|pw-b" "$DIR"   # never a value
+
+      - name: It commented on the pull request
+        if: github.event_name == 'pull_request'
+        id: comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq '[.[] | select(.body | contains("<!-- lockstep-drift:"))]' > comments.json
+          jq -e 'length == 1' comments.json
+          jq -e '.[0].body | contains("new-flag")' comments.json
+          if jq -r '.[0].body' comments.json | grep -q "pw-a\|pw-b"; then exit 1; fi   # never a value
+          echo "id=$(jq -r '.[0].id' comments.json)" >> "$GITHUB_OUTPUT"
+
+      - name: More drift, for a second run
+        if: github.event_name == 'pull_request'
+        run: |
+          curl -fsS -H "X-Vault-Token: root-b" -X POST "$VB/v1/app-config/data/payments/second-flag" -d '{"data":{"on":"true"}}'
+
+      - name: The released action again, on the same pull request
+        if: github.event_name == 'pull_request'
+        id: again
+        uses: welshstew/lockstep@v0.12.0
+        with:
+          left-addr: ${{ env.VA }}
+          right-addr: ${{ env.VB }}
+          left-name: vault-a
+          right-name: vault-b
+          mount: app-config
+          role: ci
+          baseline: base.json
+          require-signed: "true"
+          trusted-keys: ${{ env.TRUSTED }}
+          report-dir: again-report
+          sarif: "false"
+          comment: "true"
+          fail-on-drift: "false"
+
+      - name: It updated the same comment, not a second one
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          FIRST: ${{ steps.comment.outputs.id }}
+          NEW: ${{ steps.again.outputs.new }}
+        run: |
+          set -euo pipefail
+          test "$NEW" = 2
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq '[.[] | select(.body | contains("<!-- lockstep-drift:"))]' > comments.json
+          jq -e --arg id "$FIRST" 'length == 1 and (.[0].id | tostring) == $id' comments.json
+          jq -e '.[0].body | contains("second-flag")' comments.json
 
       - name: Edit the signed baseline (accept the new drift by hand)
         run: |

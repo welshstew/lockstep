@@ -20,8 +20,8 @@ def meta(raw, path):
 
 
 def test_destroy_removes_every_version_and_is_audited(client, env, caplog):
-    env.b.put(f"{env.prefix}/cfg", {"pw": "1"})
-    env.b.put(f"{env.prefix}/cfg", {"pw": "2"})
+    env.b.put(f"{env.prefix}/cfg", {"pw": "destroy-value-1"})
+    env.b.put(f"{env.prefix}/cfg", {"pw": "destroy-value-2"})
     env.b.put(f"{env.prefix}/dir/other", {"x": "y"})
     d = env.compare()
     items = [{"path": p, "expected_version": d[p]["right"]["version"]} for p in ("cfg", "dir/other")]
@@ -37,7 +37,8 @@ def test_destroy_removes_every_version_and_is_audited(client, env, caplog):
     logs = [json.loads(m) for m in caplog.messages if '"event": "destroy"' in m]
     assert {(x["target"]["path"], x["outcome"]) for x in logs} == {
         (f"{env.prefix}/cfg", "destroyed"), (f"{env.prefix}/dir/other", "destroyed")}
-    assert all("pw" not in json.dumps(x) for x in logs)  # metadata only, never values
+    # metadata only, never values (not "pw": a random token accessor in the event can contain it)
+    assert all("destroy-value" not in json.dumps(x) for x in logs)
     assert "cfg" not in env.compare()  # gone from both sides
 
 

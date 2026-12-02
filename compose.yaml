@@ -4,6 +4,7 @@
 # Vault A:  http://localhost:8200  (root token: root-a)
 # Vault B:  http://localhost:8201  (root token: root-b)
 # OpenBao:  http://localhost:8210  (root token: root-b; profile openbao, stands in for Vault B)
+# Vault Ent: http://localhost:8202 (root token: root-b; profile enterprise, stands in for Vault B; VAULT_LICENSE in .env)
 # Dex:      http://dex.localhost:5556/dex  (alice@example.com / password)
 # Postgres: postgres:5432 inside the network (postgres / dev-postgres), for Vault A's database engine
 name: lockstep
@@ -66,6 +67,19 @@ services:
       retries: 20
     ports: ["8210:8200"]
 
+  # Vault Enterprise standing in for Vault B (make test-enterprise), like openbao above: the same
+  # root token, so the seed and tests run unchanged, plus namespaces and the licence row. Needs a
+  # licence in .env (VAULT_LICENSE=…, never committed); without the profile nothing needs one.
+  vault-ent:
+    <<: *vault
+    image: ${VAULT_ENT_IMAGE:-docker.io/hashicorp/vault-enterprise:2.2.2-ent@sha256:d57487b99c4a235019061b08e006edce8e51c6074a0477a4b36edffa7c507cf8}
+    profiles: [enterprise]
+    environment:
+      <<: *vault-env
+      VAULT_DEV_ROOT_TOKEN_ID: root-b
+      VAULT_LICENSE: ${VAULT_LICENSE:-}
+    ports: ["8202:8200"]
+
   # OIDC identity provider used by both Vaults' oidc auth method.
   # The issuer hostname must resolve both from the browser (*.localhost -> 127.0.0.1)
   # and from inside the network (network alias -> dex container), on the same port.
@@ -82,7 +96,7 @@ services:
   # the password is a fixture, like the root tokens.
   postgres:
     # Red Hat Hardened Image, PostgreSQL 17 (multi-arch index digest; the tag keeps bumps on 17)
-    image: registry.access.redhat.com/hi/postgresql:17@sha256:15c059088a4610479c834988fac91ecf8ef38c848604de52f55346401d74f0a4
+    image: registry.access.redhat.com/hi/postgresql:17@sha256:36025026fbe0cf389c983c6e61af5393b7c5dbfbc2e8df3352008c28bf14bef9
     environment:
       POSTGRES_PASSWORD: dev-postgres
       POSTGRES_DB: orders

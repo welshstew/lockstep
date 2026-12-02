@@ -56,6 +56,13 @@ def has_namespaces_b() -> bool:
     return r.status_code in (200, 404) and "enterprise-only" not in r.text
 
 
+def is_enterprise_b() -> bool:
+    """Whether Vault B is Vault Enterprise (make test-enterprise): its version ends in +ent…"""
+    import httpx
+    r = httpx.get(f"{VAULT_B}/v1/sys/seal-status", timeout=5)
+    return r.status_code == 200 and "+ent" in str(r.json().get("version"))
+
+
 def is_openbao_b() -> bool:
     """Whether Vault B is OpenBao: its built-in plugins report versions ending in .bao."""
     import httpx

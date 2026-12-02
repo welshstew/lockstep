@@ -92,6 +92,15 @@ async def run(args) -> int:
         lo, ro = out["overview"]["left"], out["overview"]["right"]
         print(f"{lo.get('product') or 'Vault'} {lo.get('version')} ⇄ {ro.get('product') or 'Vault'} {ro.get('version')}"
               + ("  (versions differ)" if lo.get("version") != ro.get("version") else ""))
+        for side, o in (("left", lo), ("right", ro)):
+            if lic := o.get("licence"):
+                print(f"Licence ({side}): " + (lic["error"] if lic.get("error") else
+                      f"expires {(lic.get('expires') or '?')[:10]}" + (f" ({lic['days_left']} days left)" if lic.get("days_left") is not None else "")))
+        lf, rf = (set((o.get("licence") or {}).get("features") or []) for o in (lo, ro))
+        if lf and rf and lf != rf:
+            for side, only in (("left", lf - rf), ("right", rf - lf)):
+                if only:
+                    print(f"Licence features only on the {side}: {', '.join(sorted(only))}")
         for kind, p in rows:
             if p["status"] == "equal" and not args.show_equal:
                 continue

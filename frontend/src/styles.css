@@ -908,6 +908,14 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .overview dd.differs { color: var(--different, #b7791f); font-weight: 600; }
 .config-section { padding: 8px 0; margin-bottom: 12px; }
 .config-section h3 { font-size: 14px; margin: 4px 14px 8px; }
+.overview .badge.edition { height: 18px; font-size: 11px; padding: 0 6px; margin-left: 6px; border-radius: 4px; font-weight: 600; background: var(--noaccess-soft); color: var(--noaccess); }
+.overview .licence-state.warn { color: var(--diff); font-weight: 600; }
+.overview .licence-state.expired { color: var(--error); font-weight: 600; }
+.overview .licence-features { font-weight: 400; color: var(--text); }
+.overview .licence-features summary { cursor: pointer; color: var(--text-2); font-size: 12px; }
+.overview .licence-features ul { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+.overview .licence-features li.only { color: var(--diff); }
+.overview .licence-features li.missing { color: var(--text-2); font-style: italic; }
 @media (max-width: 700px) { .overview-row { grid-template-columns: 1fr; } }
 
 /* Login MFA */

@@ -1,8 +1,9 @@
 """The Configuration tab: two Vaults' secrets engines and auth methods compared."""
 
+import httpx
 from playwright.sync_api import expect
 
-from conftest import sign_in_userpass
+from conftest import VAULT_B, sign_in_userpass
 
 
 def test_compare_configuration(page, sandbox, vault_a, vault_b):
@@ -15,6 +16,11 @@ def test_compare_configuration(page, sandbox, vault_a, vault_b):
         page.get_by_role("tab", name="Configuration").click()
         page.get_by_role("button", name="Compare configuration").click()
         expect(page.locator(".overview.left")).to_contain_text("Version")
+        if "+ent" in str(httpx.get(f"{VAULT_B}/v1/sys/seal-status", timeout=5).json().get("version")):
+            # Vault Enterprise as Vault B (make test-enterprise): its licence, and none for Vault A.
+            # alice is lockstep-admin on Vault B; whether that reads the licence or not, there's a row
+            expect(page.locator(".overview.right")).to_contain_text("Licence")
+            expect(page.locator(".overview.left")).not_to_contain_text("Licence")
         engines = page.get_by_role("region", name="Secrets engines")
         row = engines.locator(".policy-pair", has_text=f"e2e-cfg-{tag}/")
         expect(row).to_contain_text("Different")

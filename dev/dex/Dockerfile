@@ -1,5 +1,5 @@
 # Dev-only Dex with its config baked in (no bind mount, so the stack also runs in CI, where
 # the Docker host can't see the job's checkout).
-FROM registry.access.redhat.com/hi/dex@sha256:f7093894e9a19324cef296c8e9c3886351ce65fc02d1e37fc5e1727224c3a5b5
+FROM registry.access.redhat.com/hi/dex@sha256:89603c4296f787a98640b51b52c84fcad4a296332d310fb1d9c083d848994c6b
 COPY config.yaml /etc/dex/config.yaml
 USER 65532

@@ -1,8 +1,8 @@
 # Dev-only seed job, on the same Red Hat Hardened Images as the app.
-ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:e97e5960378f468aed768dcdfeb3c5d6ba70c72a7ed55f1e469fef34f4ceac59
-ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:0b69ecc37e2b8cfcc1492cad837103677a01f4e93d310e820f0bbb4df49a0881
+ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:05891665a25a5afde31aea9957ddc87fe71dae3ac28477f20b0dcd846cd24a73
+ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:431d13f12b2f59fe0b0c5b028be76f879cf55f1ed0332ab3c8738b1e1c4b0250
 
-ARG JDK_BUILDER=registry.access.redhat.com/hi/openjdk:21-builder@sha256:29ceb2457af6562676d1741110513183d393ce0d3da5d89c9419893cfebf0b5e
+ARG JDK_BUILDER=registry.access.redhat.com/hi/openjdk:21-builder@sha256:d788e52a79b7cbbd88a4ef47e141a2110d2bb6168b74fe2967e348f2cb114037
 
 # Real Java keystores made by keytool, so the JKS/JCEKS reader is tested against genuine files.
 FROM ${JDK_BUILDER} AS keystores

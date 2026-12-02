@@ -1,6 +1,6 @@
 # Vault Enterprise: namespaces and licence expiry
 
-**Status:** proposal, blocked on a licence · **Written:** 2026-11-23 · **Owner:** unassigned
+**Status:** done (parts 1 and 3; part 2 on OpenBao, now also tested on Enterprise) · **Written:** 2026-11-23 · **Updated:** 2026-12-02 · **Owner:** unassigned
 
 Two features are wanted for Vault Enterprise users:
 
@@ -8,6 +8,16 @@ Two features are wanted for Vault Enterprise users:
 - **Licence expiry** in the Configuration overview.
 
 Neither can be built or tested without a running Enterprise Vault, and Enterprise Vault won't start without a licence. This document records what was tried, what already exists, and the plan for when a licence is available.
+
+## Update, 2026-12-02: built with a licence
+
+A trial licence arrived, and parts 1 and 3 are built:
+
+- **Part 1, changed from the plan:** `vault-ent` (profile `enterprise`, Vault Enterprise 2.2.2, the multi-arch index digest, port 8202) **stands in for Vault B**, the way OpenBao does in `make test-openbao`. It has root token `root-b`, and `VAULT_B_HOST=vault-ent`. So the whole suite runs against Enterprise unchanged, and the namespace seed and tests apply as they are. A separate fourth Vault, preset and seed function weren't needed. `make test-enterprise` runs it and refuses to start without `VAULT_LICENSE` in `.env`.
+- **Part 3, as planned:** a Licence row and edition badge in the overview, and licence lines and warnings in `lockstep config compare`. Licence-ID fields are never passed on.
+  - The 30-day warning appears in the configuration compare's warnings.
+  - The optional Certificate expiry line followed in its own PR: one line per Enterprise Vault scanned.
+- **What Vault 2.2.2 returns:** `data.autoloaded` (and `persisted_autoload`) with `expiration_time`, `termination_time`, `features`, `start_time`, `license_id` and `performance_standby_count`. A root token can read it from inside a namespace too. A namespace admin without a grant on `sys/license/status` gets "can't read".
 
 ## Update, 2026-11-23: namespaces work on OpenBao
 
