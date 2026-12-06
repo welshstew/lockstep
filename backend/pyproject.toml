@@ -5,11 +5,11 @@ description = "Compare and sync KV v2 secrets across HashiCorp Vault mounts and 
 requires-python = ">=3.13"
 license = "MIT"
 dependencies = [
-  "fastapi==0.165.0",
-  "uvicorn[standard]==0.54.0",
-  "pydantic-settings==2.16.3",
+  "fastapi==0.165.1",
+  "uvicorn[standard]==0.55.0",
+  "pydantic-settings==2.16.4",
   "httpx==0.29.0",
-  "cryptography==50.0.2",
+  "cryptography==51.0.0",
   "pyrage==1.4.0",
   "pyyaml==6.0.4",
 ]
