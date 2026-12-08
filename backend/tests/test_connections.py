@@ -37,16 +37,14 @@ def test_bad_token_rejected(client):
     assert r.status_code == 401
 
 
-def test_userpass_login_and_logout_revokes(client, vaults):
+def test_userpass_login_and_logout_revokes(client, vaults, session_of):
     import httpx
     r = connect(client, 1, method="userpass", username="alice", password="password")
     assert r.status_code == 201, r.text
     assert "lockstep-admin" in r.json()["policies"]
     conn_id = r.json()["id"]
     # grab the minted token straight from the session to check that it gets revoked
-    from lockstep.config import get_settings
-    from lockstep.session import COOKIE_NAME, decode
-    token = decode(client.cookies.get(COOKIE_NAME), get_settings()).connections[0].token
+    token = session_of(client).connections[0].token
     assert client.delete(f"/api/connections/{conn_id}").status_code == 204
     assert client.get("/api/connections").json() == []
     r = httpx.get(f"{vaults[1]}/v1/auth/token/lookup-self", headers={"X-Vault-Token": token})

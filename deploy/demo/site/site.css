@@ -103,6 +103,16 @@ p { text-wrap: pretty; }
 
 /* hero: the copy beside a comparison of two Vaults, rows mirrored around the answer */
 .hero { padding: 72px 0 80px; }
+/* Explainer video */
+.video { padding: 0 0 72px; }
+.video h2 { margin: 0 0 8px; }
+.video-lede { color: var(--text-2); margin: 0 0 20px; max-width: 70ch; }
+.explainer { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: var(--radius);
+  border: 1px solid var(--border); box-shadow: var(--shadow); background: #0d0f14; }
+.transcript { margin-top: 14px; color: var(--text-2); max-width: 75ch; }
+.transcript summary { cursor: pointer; color: var(--text); }
+.transcript p { margin: 8px 0 0; }
+
 .hero-grid { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 13fr); gap: 56px; align-items: center; }
 .hero h1 { font-size: clamp(36px, 4.4vw, 54px); line-height: 1.04; letter-spacing: -.03em; font-weight: 700; margin: 0 0 22px; }
 .lede { font-size: 19px; line-height: 1.55; color: var(--text-2); max-width: 34em; margin: 0 0 28px; }

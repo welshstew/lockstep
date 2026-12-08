@@ -68,7 +68,7 @@ needs_k3s = pytest.mark.skipif(not (Path(TOKEN).is_file() and os.environ.get("LO
 
 @needs_k3s
 @pytest.mark.usefixtures("vaults")
-def test_login_as_service_account(client, vaults):
+def test_login_as_service_account(client, vaults, session_of):
     import httpx
     assert client.get("/api/config").json()["k8s_auth"]["service_account"] == "lockstep/lockstep"
     r = login(client)
@@ -78,8 +78,7 @@ def test_login_as_service_account(client, vaults):
     assert "lockstep" in c["display_name"]
     assert client.get(f"/api/connections/{c['id']}/mounts").status_code == 200
 
-    from lockstep.session import COOKIE_NAME, decode
-    token = decode(client.cookies.get(COOKIE_NAME), get_settings()).connections[0].token
+    token = session_of(client).connections[0].token
     assert client.delete(f"/api/connections/{c['id']}").status_code == 204
     assert httpx.get(f"{vaults[0]}/v1/auth/token/lookup-self", headers={"X-Vault-Token": token}).status_code == 403
 

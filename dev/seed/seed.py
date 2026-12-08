@@ -1,4 +1,7 @@
-"""Seed two dev Vaults with mounts, policies, auth methods and comparison test data.
+"""Seed two dev Vaults with mounts, auth methods and comparison test data.
+
+Policies and auth roles (who gets which policy) are OpenTofu: tofu/access, applied per server
+by apply_access(). This script owns everything else: mounts, auth method config, engines and data.
 
 Dev only. Idempotent enough to re-run against already-seeded dev Vaults.
 """
@@ -10,7 +13,10 @@ import datetime as dt
 import json
 import os
 import secrets
+import shutil
+import subprocess  # nosec B404 (runs tofu, a fixed command)
 import sys
+import tempfile
 import time
 
 import httpx
@@ -20,7 +26,6 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-DEV_PASSWORD = "password"
 P12_PASSWORD = "changeit"
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -86,9 +91,6 @@ class Vault:
         # sys/internal/ui/mounts without a token).
         self.req("POST", f"sys/auth/{path}/tune", {"listing_visibility": "unauth"})
         return auths[f"{path}/"]["accessor"]
-
-    def policy(self, name: str, hcl: str) -> None:
-        self.req("PUT", f"sys/policies/acl/{name}", {"policy": hcl})
 
     def kv_put(self, mount: str, path: str, data: dict) -> None:
         self.req("POST", f"{mount}/data/{path}", {"data": data})
@@ -190,63 +192,44 @@ def build_pki() -> dict:
     }
 
 
-# --------------------------------------------------------------------------- policies
+# --------------------------------------------------------------------------- OpenTofu
 
-POLICY_ADMIN = """
-path "*" { capabilities = ["create", "read", "update", "patch", "delete", "list", "sudo"] }
-"""
-
-POLICY_READONLY = """
-path "sys/mounts" { capabilities = ["read"] }
-path "+/data/*" { capabilities = ["read"] }
-path "+/metadata/*" { capabilities = ["read", "list"] }
-path "+/metadata" { capabilities = ["list"] }
-"""
-
-# No sys/mounts (exercises the mount-discovery fallback and manual entry), plus:
-#  - restricted/    fully hidden. Vault checks LIST on a folder against the path WITHOUT its
-#                   trailing slash, so the folder path itself has to be denied too.
-#  - payments/api   listable but not readable (no access at the secret level).
-POLICY_LIMITED = """
-path "app-config/data/*" { capabilities = ["read", "create", "update", "patch"] }
-path "app-config/metadata/*" { capabilities = ["read", "list"] }
-path "app-config/metadata" { capabilities = ["list"] }
-path "app-config/data/restricted/*" { capabilities = ["deny"] }
-path "app-config/metadata/restricted" { capabilities = ["deny"] }
-path "app-config/metadata/restricted/*" { capabilities = ["deny"] }
-path "app-config/data/payments/api" { capabilities = ["deny"] }
-"""
+TOFU_DIR = os.environ.get("TOFU_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "tofu"))
 
 
-# Policies that differ between the two Vaults, for the Policies tab's Compare (dev in A, prod in B)
-POLICIES_A = {
-    "payments-dev": """
-# Developers on payments: full access in dev, read in test
-path "app-config/metadata/*" { capabilities = ["list"] }
-path "app-config/data/payments/*" { capabilities = ["create", "read", "update", "delete"] }
-""",
-    "ci-drift-check": """
-path "app-config/metadata/*" { capabilities = ["read", "list"] }
-path "app-config/data/*" { capabilities = ["read"] }
-""",
-    "search-app": """path "app-config/data/services/search/*" { capabilities = ["read"] }""",
-}
-POLICIES_B = {
-    "payments-prod": """
-path "app-config/metadata/*" {
-  capabilities = ["list"]
-}
-path "app-config/data/payments/*" {
-  capabilities = ["read"]
-}
-""",
-    "ci-drift-check": """
-# Same as Vault A, written differently
-path "app-config/data/*" { capabilities = ["read"] }
-path "app-config/metadata/*" { capabilities = ["list", "read"] }
-""",
-    "orders-app": """path "app-config/data/services/orders/*" { capabilities = ["read"] }""",
-}
+def apply_tofu(v: Vault, module: str, variables: dict, var_file: str | None = None) -> None:
+    """Apply one of tofu/'s root modules to this server, from empty state every time. Every
+    resource there is a plain write that Vault accepts again (a policy, a role, a user), so a
+    fresh apply restores whatever a visitor changed, with no state to keep between runs or
+    lose when the dev Vaults restart. Nothing is deleted: a reseed only restores."""
+    with tempfile.TemporaryDirectory(prefix=f"tofu-{module}-") as work:
+        shutil.copytree(os.path.join(TOFU_DIR, module), work, dirs_exist_ok=True)  # follows versions.tf
+        with open(os.path.join(work, "runtime.auto.tfvars.json"), "w") as f:
+            json.dump(variables, f)
+        env = {k: val for k, val in os.environ.items() if not k.startswith("VAULT_")}
+        env.update(VAULT_ADDR=v.addr, VAULT_TOKEN=v.token)
+        apply = ["apply", "-input=false", "-auto-approve", "-no-color"]
+        if var_file:
+            apply.append(f"-var-file={var_file}")
+        for args in (["init", "-input=false", "-no-color"], apply):
+            r = subprocess.run(["tofu", *args], cwd=work, env=env,  # nosec B603 B607 (fixed argv; tofu from the image)
+                               capture_output=True, text=True)
+            if r.returncode:
+                raise RuntimeError(f"[{v.name}] tofu {args[0]} ({module}) failed:\n{r.stdout}{r.stderr}")
+    done = [line for line in r.stdout.splitlines() if line.startswith("Apply complete")]
+    print(f"[{v.name}] tofu {module}: {done[-1] if done else 'applied'}")
+
+
+def apply_access(v: Vault, side: str, namespaces: list[str]) -> None:
+    """Policies, userpass users, the OIDC and JWT roles and LDAP group mappings (tofu/access).
+    The deliberate differences between the pair are in tofu/access/<side>.tfvars and
+    tofu/access/policies/<side>/."""
+    apply_tofu(v, "access", {
+        "tool_public_url": os.environ["TOOL_PUBLIC_URL"],
+        "oidc_client_id": os.environ["OIDC_CLIENT_ID"],
+        "ldap": v.has_plugin("auth", "ldap"),
+        "namespaces": namespaces,
+    }, var_file=f"{side}.tfvars")
 
 
 def seed_pki(v: Vault) -> None:
@@ -334,13 +317,8 @@ def seed_transit(v: Vault) -> None:
 
 
 def configure_auth(v: Vault) -> None:
-    v.policy("lockstep-admin", POLICY_ADMIN)
-    v.policy("lockstep-readonly", POLICY_READONLY)
-    v.policy("lockstep-limited", POLICY_LIMITED)
-
+    """The auth methods and their configuration; their users and roles are tofu/access."""
     v.enable_auth("userpass", "userpass")
-    for user, pol in [("alice", "lockstep-admin"), ("bob", "lockstep-readonly"), ("carol", "lockstep-limited")]:
-        v.req("POST", f"auth/userpass/users/{user}", {"password": DEV_PASSWORD, "token_policies": pol})
 
     accessor = v.enable_auth("oidc", "oidc")
     attempts = int(os.environ.get("OIDC_WAIT_ATTEMPTS", "30"))  # 2 s apart; longer when TLS certs are being issued
@@ -359,20 +337,6 @@ def configure_auth(v: Vault) -> None:
             print(f"[{v.name}] waiting for Dex: {e}")
             time.sleep(2)
 
-    tool = os.environ["TOOL_PUBLIC_URL"].rstrip("/")
-    v.req("POST", "auth/oidc/role/default", {
-        "role_type": "oidc",
-        "user_claim": "email",
-        "oidc_scopes": ["openid", "email", "profile"],
-        "allowed_redirect_uris": [
-            f"{tool}/api/auth/oidc/callback",
-            "http://localhost:8200/ui/vault/auth/oidc/oidc/callback",
-            "http://localhost:8201/ui/vault/auth/oidc/oidc/callback",
-            "http://localhost:8250/oidc/callback",
-        ],
-        "token_policies": ["lockstep-readonly"],
-        "token_ttl": "8h",
-    })
     # JWT auth: log in with an ID token from Dex (tests get one with the password grant).
     jwt_accessor = v.enable_auth("jwt", "jwt")
     v.req("POST", "auth/jwt/config", {
@@ -380,13 +344,10 @@ def configure_auth(v: Vault) -> None:
         "bound_issuer": os.environ["OIDC_DISCOVERY_URL"],
         "default_role": "default",
     })
-    v.req("POST", "auth/jwt/role/default", {
-        "role_type": "jwt",
-        "user_claim": "email",
-        "bound_audiences": [os.environ["OIDC_CLIENT_ID"]],
-        "token_policies": ["lockstep-readonly"],
-        "token_ttl": "1h",
-    })
+    if v.has_plugin("auth", "ldap"):
+        configure_ldap_auth(v)
+    else:
+        print(f"[{v.name}] no LDAP auth method on this server: skipped")
 
     # alice@example.com gets admin via an identity entity (from OIDC or JWT); bob@example.com
     # stays read-only.
@@ -542,20 +503,9 @@ def seed_password_finder(a: Vault, b: Vault, pki: dict) -> None:
         v.kv_put("certs", "some-secrets/strings/API_URL", {"value": "https://api.example.com"})
 
 
-def seed_ldap_and_users(v: Vault) -> None:
-    """An LDAP auth mount with group mappings (no LDAP server: the mappings are Vault's own),
-    and a service user on userpass, with drift between the Vaults for the compare."""
-    if v.has_plugin("auth", "ldap"):
-        seed_ldap_auth(v)
-    else:
-        print(f"[{v.name}] no LDAP auth method on this server: skipped")
-    svc = {"password": DEV_PASSWORD, "token_policies": "ci-drift-check" if v.name == "vault-a" else "lockstep-readonly",
-           "token_ttl": "15m"}
-    v.req("POST", "auth/userpass/users/svc-ci", svc)
-    print(f"[{v.name}] service user ready")
-
-
-def seed_ldap_auth(v: Vault) -> None:
+def configure_ldap_auth(v: Vault) -> None:
+    """An LDAP auth mount with no LDAP server behind it: its group mappings (tofu/access) are
+    Vault's own, for the compare."""
     auths = v.req("GET", "sys/auth")["data"]
     if "ldap/" not in auths:  # not tuned to show on the login screen: there's no directory behind it
         v.req("POST", "sys/auth/ldap", {"type": "ldap", "description": "Company directory (mappings only in dev)"})
@@ -563,35 +513,16 @@ def seed_ldap_auth(v: Vault) -> None:
         "url": "ldaps://ldap.example.internal", "userdn": "ou=people,dc=example,dc=internal", "userattr": "uid",
         "groupdn": "ou=groups,dc=example,dc=internal", "groupattr": "cn",
         "token_ttl": "8h" if v.name == "vault-a" else "1h"})
-    groups = {"payments-devs": ["payments-dev" if v.name == "vault-a" else "payments-prod"],
-              "platform": ["lockstep-readonly"], "auditors": ["lockstep-readonly"]}
-    if v.name == "vault-a":
-        groups["sandbox-users"] = ["lockstep-limited"]
-    for name, pols in groups.items():
-        v.req("POST", f"auth/ldap/groups/{name}", {"policies": ",".join(pols)})
-    v.req("POST", "auth/ldap/users/dana", {"groups": "payments-devs,platform" if v.name == "vault-a" else "payments-devs"})
-    print(f"[{v.name}] ldap mappings ready")
 
 
 # Namespaces (OpenBao, Vault Enterprise): team-a and team-a/apps on both sides, team-b only on
-# A and team-c only on B, each with its own app-config mount, users and policies, and drift
-# between the sides, for comparing a namespace with its counterpart.
-NS_ADMIN = """
-path "app-config/*" { capabilities = ["create", "read", "update", "patch", "delete", "list"] }
-path "sys/mounts" { capabilities = ["read"] }
-path "sys/policies/acl/*" { capabilities = ["read", "list"] }
-path "sys/namespaces/*" { capabilities = ["read", "list"] }
-"""
-NS_READONLY = """
-path "app-config/*" { capabilities = ["read", "list"] }
-path "sys/mounts" { capabilities = ["read"] }
-"""
-
-
-def seed_namespaces(v: Vault) -> None:
+# A and team-c only on B, each with its own app-config mount, users and policies (tofu/access), and
+# drift between the sides, for comparing a namespace with its counterpart.
+def seed_namespaces(v: Vault) -> list[str]:
+    """Creates the namespaces and their data; returns them, for tofu/access."""
     if not v.has_namespaces():
         print(f"[{v.name}] no namespaces on this server: skipped")
-        return
+        return []
     a = v.name == "vault-a"
     spaces = ["team-a", "team-a/apps", "team-b" if a else "team-c"]
     for ns in spaces:
@@ -606,17 +537,12 @@ def seed_namespaces(v: Vault) -> None:
         if "userpass/" not in n.req("GET", "sys/auth")["data"]:
             n.req("POST", "sys/auth/userpass", {"type": "userpass"})
         n.req("POST", "sys/auth/userpass/tune", {"listing_visibility": "unauth"})  # offered on the sign-in form
-        n.policy("ns-admin", NS_ADMIN)
-        n.policy("ns-readonly", NS_READONLY)
-        n.req("POST", "auth/userpass/users/alice", {"password": DEV_PASSWORD, "token_policies": "ns-admin"})
-        n.req("POST", "auth/userpass/users/bob", {"password": DEV_PASSWORD, "token_policies": "ns-readonly"})
     t = v.in_namespace("team-a")
     t.kv_put("app-config", "payments/db", {"host": "db.team-a.internal" if a else "db2.team-a.internal",
                                            "username": "payments", "password": "team-a-db-password"})
     t.kv_put("app-config", "payments/api", {"api_key": "team-a-api-key", "endpoint": "https://api.team-a.internal"})
     if a:
         t.kv_put("app-config", "legacy/batch", {"schedule": "0 2 * * *"})
-        t.policy("payments-team", 'path "app-config/data/payments/*" { capabilities = ["read"] }')
     else:
         t.kv_put("app-config", "orders/queue", {"url": "amqp://queue.team-a.internal"})
     apps = v.in_namespace("team-a/apps")
@@ -624,6 +550,7 @@ def seed_namespaces(v: Vault) -> None:
     apps.kv_put("app-config", "web/feature-flags", {"beta_checkout": "true" if a else "false", "dark_mode": "true"})
     v.in_namespace("team-b" if a else "team-c").kv_put("app-config", "service/config", {"owner": "team-b" if a else "team-c"})
     print(f"[{v.name}] namespaces ready: {', '.join(spaces)}")
+    return spaces
 
 
 def seed_environments(a: Vault, b: Vault, pki: dict) -> None:
@@ -718,20 +645,16 @@ def seed_release_baseline(a: Vault, pki: dict) -> None:
 def main() -> None:
     a = Vault("vault-a", os.environ["VAULT_A_ADDR"], os.environ["VAULT_A_TOKEN"])
     b = Vault("vault-b", os.environ["VAULT_B_ADDR"], os.environ["VAULT_B_TOKEN"])
-    for v in (a, b):
+    for side, v in (("a", a), ("b", b)):
         v.wait_ready()
         configure_auth(v)
-        seed_ldap_and_users(v)
+        apply_access(v, side, seed_namespaces(v))
         print(f"[{v.name}] auth configured")
     seed_pki(a)
     seed_database(a)
     for v in (a, b):
         seed_transit(v)
         seed_ldap_secrets(v)
-        seed_namespaces(v)
-    for v, policies in ((a, POLICIES_A), (b, POLICIES_B)):
-        for name, text in policies.items():
-            v.policy(name, text)
     pki = build_pki()
     seed_data(a, b, pki)
     seed_environments(a, b, pki)

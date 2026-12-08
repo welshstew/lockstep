@@ -65,7 +65,7 @@
             <a class="btn primary" href="https://demo.getlockstep.cloud">Try the live demo</a>
             <a class="btn" href="https://github.com/welshstew/lockstep">View the source</a>
           </div>
-          <p class="hint">Open source under the MIT licence. Runs in Kubernetes, in Docker, or as a command-line tool.</p>
+          <p class="hint"><a href="#video">Watch the 90-second tour</a>. Open source under the MIT licence. Runs in Kubernetes, in Docker, or as a command-line tool.</p>
         </div>
 
         <figure class="ledger" aria-label="Example: the app-config mount of a production and a staging Vault, compared">
@@ -84,6 +84,22 @@
           </ol>
           <figcaption>7 secrets compared: 3 differ, 2 on one side only. No value left the server.</figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section id="video" class="video">
+      <div class="wrap">
+        <h2>Lockstep in 90 seconds</h2>
+        <p class="video-lede">A walk through the live demo: comparing two Vaults, a reviewed copy, a profile for prod and staging, the Matrix and certificate expiry. The captions are part of the picture.</p>
+        <video class="explainer" controls preload="none" playsinline width="1920" height="1080"
+               poster="/video/lockstep-explainer.jpg" aria-describedby="video-transcript">
+          <source src="/video/lockstep-explainer.mp4" type="video/mp4">
+          <a href="/video/lockstep-explainer.mp4">Download the video (MP4, 6&nbsp;MB)</a>
+        </video>
+        <details class="transcript">
+          <summary>Transcript</summary>
+          <p id="video-transcript">This is Lockstep. It compares secrets across HashiCorp Vault and OpenBao clusters, and it never shows you a value unless you ask. Sign in to two Vaults, pick a secrets engine on each, and press Compare. Every secret is marked equal, different, or only on one side. Open a secret to see which keys differ. The values stay masked, because Lockstep compares them on the server. Copy a key across, and nothing is written yet. You review the change first, then apply it, or save it as a plan for someone else to approve. Environments rarely share the same paths. A profile pairs prod with staging, rewrites values like host names, and ignores what’s meant to differ. The Matrix holds your last release against every environment at once, and lists what’s out of line in just one of them first. Lockstep also finds the certificates in your secrets, even inside keystores, and shows what expires when. The same checks run from the command line, a Kubernetes job, or a GitHub Action, so drift fails your build instead of production. Try the live demo at demo.getlockstep.cloud.</p>
+        </details>
       </div>
     </section>
 

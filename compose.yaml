@@ -96,7 +96,7 @@ services:
   # the password is a fixture, like the root tokens.
   postgres:
     # Red Hat Hardened Image, PostgreSQL 17 (multi-arch index digest; the tag keeps bumps on 17)
-    image: registry.access.redhat.com/hi/postgresql:17@sha256:36025026fbe0cf389c983c6e61af5393b7c5dbfbc2e8df3352008c28bf14bef9
+    image: registry.access.redhat.com/hi/postgresql:17@sha256:d45f12789ff81c48e97ac6023516591ccccc37c3b8026a277c7f7804ba1fd0b5
     environment:
       POSTGRES_PASSWORD: dev-postgres
       POSTGRES_DB: orders

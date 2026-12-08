@@ -32,6 +32,22 @@ def client():
         yield c
 
 
+@pytest.fixture
+def session_of():
+    """The session in a test client's cookie, read the way the server reads it. The client's
+    jar keeps the value quoted (base64 padding isn't a plain cookie character), and Fernet
+    rejects the quotes since cryptography 51; Starlette unquotes request cookies first."""
+    from starlette.requests import cookie_parser
+
+    from lockstep.config import get_settings
+    from lockstep.session import COOKIE_NAME, decode
+
+    def read(client):
+        raw = client.cookies.get(COOKIE_NAME) or ""
+        return decode(cookie_parser(f"{COOKIE_NAME}={raw}").get(COOKIE_NAME), get_settings())
+    return read
+
+
 @pytest.fixture(autouse=True)
 def _fresh_signin_throttle():
     """Failed sign-ins in one test mustn't throttle the next (the throttle lives per process)."""

@@ -104,9 +104,17 @@
 		file_server
 	}
 
-	# Landing page, docs and guides: static, no scripts (JSON-LD is data, never executed)
+	# The explainer video: large and unchanging between releases
+	handle /video/* {
+		header Cache-Control "public, max-age=86400"
+		root * /srv/site
+		file_server
+	}
+
+	# Landing page, docs and guides: static, no scripts (JSON-LD is data, never executed).
+	# media-src: the explainer video on the landing page
 	handle {
-		header Content-Security-Policy "default-src 'none'; img-src 'self' data:; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		header Content-Security-Policy "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 		root * /srv/site
 		file_server
 	}

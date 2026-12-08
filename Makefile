@@ -1,4 +1,4 @@
-.PHONY: up up-k8s down test test-k8s test-openbao test-enterprise e2e chart-check helm-test screenshots scan scan-clean bump-base-images pin-scanner-images
+.PHONY: up up-k8s down test test-k8s test-openbao test-enterprise e2e chart-check helm-test screenshots explainer scan scan-clean bump-base-images pin-scanner-images
 
 up:            ## start the local stack
 	podman compose up --build -d
@@ -52,6 +52,10 @@ chart-check:   ## Helm chart: lint, render + Kubernetes schema validation, guard
 
 helm-test:     ## install the Helm chart into the dev k3s cluster and test it for real
 	./scripts/helm-test.sh
+
+explainer:     ## the explainer video (reports/explainer): ElevenLabs narration (ELEVENLABS_API_KEY in .env) over the demo stack
+	podman compose run --rm --build seed
+	python3 scripts/make-explainer.py
 
 screenshots:   ## regenerate docs/images (README screenshots) from the running app
 	podman compose run --rm --build seed

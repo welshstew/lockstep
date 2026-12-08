@@ -1,0 +1,7 @@
+# The seed image's OpenTofu CLI config (TF_CLI_CONFIG_FILE): providers only from the mirror baked
+# in at build time, so seeding never downloads anything.
+provider_installation {
+  filesystem_mirror {
+    path = "/opt/tofu/providers"
+  }
+}

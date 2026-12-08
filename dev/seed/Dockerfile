@@ -1,8 +1,10 @@
 # Dev-only seed job, on the same Red Hat Hardened Images as the app.
-ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:05891665a25a5afde31aea9957ddc87fe71dae3ac28477f20b0dcd846cd24a73
-ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:431d13f12b2f59fe0b0c5b028be76f879cf55f1ed0332ab3c8738b1e1c4b0250
+ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:097c501e0bd08237e2c98e9418cd4575faecd1b2d4211f8061d3b7c2aab018e7
+ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:73d81ecaaf769866f2091a5ebbe5d646402edf7b3bff3e515aa718bd89d5f067
 
-ARG JDK_BUILDER=registry.access.redhat.com/hi/openjdk:21-builder@sha256:d788e52a79b7cbbd88a4ef47e141a2110d2bb6168b74fe2967e348f2cb114037
+ARG TOFU=ghcr.io/opentofu/opentofu:1.13.10-minimal@sha256:5c6cef27227e50060139fec7122c83d14088b5dd2677162545f0e699e1f6196c
+
+ARG JDK_BUILDER=registry.access.redhat.com/hi/openjdk:21-builder@sha256:3b5167e68350f6f83035f87b2477650041264c56ce136dcd84baaba5474e7407
 
 # Real Java keystores made by keytool, so the JKS/JCEKS reader is tested against genuine files.
 FROM ${JDK_BUILDER} AS keystores
@@ -22,17 +24,27 @@ RUN set -e; P=changeit; \
     keytool -importcert -noprompt -alias partner-ca -file partner-ca.pem -keystore trust.jks -storetype JKS -storepass $P; \
     chmod 644 /ks/*
 
+FROM ${TOFU} AS tofu
+
 FROM ${PY_BUILDER} AS build
 USER 0
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir httpx==0.28.1 cryptography==50.0.2 \
  && /opt/venv/bin/pip uninstall -y pip
+# Policies and auth roles are OpenTofu (tofu/). Bake the vault provider in, checked against the
+# lock file, so seeding never downloads anything.
+COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
+COPY tofu /tofu
+RUN tofu -chdir=/tofu/access providers mirror /opt/tofu/providers
 
 FROM ${PY_RUNTIME}
 COPY --from=build /opt/venv /opt/venv
+COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
+COPY --from=build /opt/tofu/providers /opt/tofu/providers
 COPY seed.py seed_k8s.py /seed/
+COPY tofu /seed/tofu
 COPY --from=keystores /ks/app.jks /ks/app.jceks /ks/trust.jks /seed/fixtures/
-ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1
+ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 TF_CLI_CONFIG_FILE=/seed/tofu/tofurc TF_IN_AUTOMATION=1
 USER 65532
 WORKDIR /seed
 ENTRYPOINT ["python", "/seed/seed.py"]

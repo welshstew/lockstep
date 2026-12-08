@@ -40,7 +40,7 @@ services:
   caddy:
     <<: *common
     # Red Hat Hardened Image, Caddy v2.11 (multi-arch digest)
-    image: registry.access.redhat.com/hi/caddy:2@sha256:263b865264b6a3b4333c2779ccbf642039ba3025e3b59d25863e2d8f6670c186
+    image: registry.access.redhat.com/hi/caddy:2@sha256:516dd80cb20141eb9799fa8209e0c0e8335a3baf47b740eee549a40ea219bcbf
     environment:
       DEMO_HOST: ${DEMO_HOST:?}
       LOGIN_HOST: ${LOGIN_HOST:?}
@@ -150,7 +150,7 @@ services:
   postgres:
     <<: *common
     # Red Hat Hardened Image, PostgreSQL 17.10 (multi-arch index digest)
-    image: registry.access.redhat.com/hi/postgresql:17@sha256:36025026fbe0cf389c983c6e61af5393b7c5dbfbc2e8df3352008c28bf14bef9
+    image: registry.access.redhat.com/hi/postgresql:17@sha256:d45f12789ff81c48e97ac6023516591ccccc37c3b8026a277c7f7804ba1fd0b5
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       POSTGRES_DB: orders

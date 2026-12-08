@@ -103,7 +103,7 @@ jobs:
 
       - name: The released action, logged in with this job's OIDC token
         id: drift
-        uses: welshstew/lockstep@v0.12.0
+        uses: welshstew/lockstep@v1.0.0
         with:
           left-addr: ${{ env.VA }}
           right-addr: ${{ env.VB }}
@@ -154,7 +154,7 @@ jobs:
       - name: The released action again, on the same pull request
         if: github.event_name == 'pull_request'
         id: again
-        uses: welshstew/lockstep@v0.12.0
+        uses: welshstew/lockstep@v1.0.0
         with:
           left-addr: ${{ env.VA }}
           right-addr: ${{ env.VB }}
@@ -193,7 +193,7 @@ jobs:
       - name: The released action refuses the edited baseline
         id: tampered
         continue-on-error: true
-        uses: welshstew/lockstep@v0.12.0
+        uses: welshstew/lockstep@v1.0.0
         with:
           left-addr: ${{ env.VA }}
           right-addr: ${{ env.VB }}
