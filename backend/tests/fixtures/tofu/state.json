@@ -5,6 +5,117 @@
         "root_module": {
             "resources": [
                 {
+                    "address": "vault_auth_backend.gone[0]",
+                    "mode": "managed",
+                    "type": "vault_auth_backend",
+                    "name": "gone",
+                    "index": 0,
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 1,
+                    "values": {
+                        "accessor": "auth_approle_ffad423f",
+                        "description": "",
+                        "disable_remount": false,
+                        "id": "fixture-gone-auth",
+                        "identity_token_key": null,
+                        "local": false,
+                        "namespace": null,
+                        "path": "fixture-gone-auth",
+                        "tune": [
+                            {
+                                "allowed_response_headers": [],
+                                "audit_non_hmac_request_keys": [],
+                                "audit_non_hmac_response_keys": [],
+                                "default_lease_ttl": "768h",
+                                "listing_visibility": "",
+                                "max_lease_ttl": "768h",
+                                "passthrough_request_headers": [],
+                                "token_type": "default-service"
+                            }
+                        ],
+                        "type": "approle"
+                    },
+                    "sensitive_values": {
+                        "tune": [
+                            {
+                                "allowed_response_headers": [],
+                                "audit_non_hmac_request_keys": [],
+                                "audit_non_hmac_response_keys": [],
+                                "passthrough_request_headers": []
+                            }
+                        ]
+                    }
+                },
+                {
+                    "address": "vault_auth_backend.userpass",
+                    "mode": "managed",
+                    "type": "vault_auth_backend",
+                    "name": "userpass",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 1,
+                    "values": {
+                        "accessor": "auth_userpass_4fa3953f",
+                        "description": "",
+                        "disable_remount": false,
+                        "id": "fixture-userpass",
+                        "identity_token_key": null,
+                        "local": false,
+                        "namespace": null,
+                        "path": "fixture-userpass",
+                        "tune": [
+                            {
+                                "allowed_response_headers": [],
+                                "audit_non_hmac_request_keys": [],
+                                "audit_non_hmac_response_keys": [],
+                                "default_lease_ttl": "768h",
+                                "listing_visibility": "",
+                                "max_lease_ttl": "768h",
+                                "passthrough_request_headers": [],
+                                "token_type": "default-service"
+                            }
+                        ],
+                        "type": "userpass"
+                    },
+                    "sensitive_values": {
+                        "tune": [
+                            {
+                                "allowed_response_headers": [],
+                                "audit_non_hmac_request_keys": [],
+                                "audit_non_hmac_response_keys": [],
+                                "passthrough_request_headers": []
+                            }
+                        ]
+                    }
+                },
+                {
+                    "address": "vault_identity_group.ops",
+                    "mode": "managed",
+                    "type": "vault_identity_group",
+                    "name": "ops",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 1,
+                    "values": {
+                        "external_member_entity_ids": false,
+                        "external_member_group_ids": false,
+                        "external_policies": false,
+                        "id": "13182cd3-ece3-5ba6-b568-f1c81cc06823",
+                        "member_entity_ids": null,
+                        "member_group_ids": null,
+                        "metadata": null,
+                        "name": "fixture-ops",
+                        "namespace": null,
+                        "policies": [
+                            "fixture-widen"
+                        ],
+                        "type": "internal"
+                    },
+                    "sensitive_values": {
+                        "policies": [
+                            false
+                        ]
+                    }
+                },
+                {
                     "address": "vault_jwt_auth_backend_role.deploy",
                     "mode": "managed",
                     "type": "vault_jwt_auth_backend_role",
@@ -133,7 +244,7 @@
                         "disable_read": false,
                         "id": "app-config/data/fixture-other",
                         "metadata": {
-                            "created_time": "2026-12-08T22:29:46.830024152Z",
+                            "created_time": "2026-12-09T08:45:06.590417691Z",
                             "custom_metadata": "null",
                             "deletion_time": "",
                             "destroyed": "false",
@@ -236,6 +347,83 @@
                         "policy": "path \"app-config/data/widen/*\" {\n  capabilities = [\"read\"]\n}\n"
                     },
                     "sensitive_values": {}
+                },
+                {
+                    "address": "vault_token_auth_backend_role.ci",
+                    "mode": "managed",
+                    "type": "vault_token_auth_backend_role",
+                    "name": "ci",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "alias_metadata": null,
+                        "allowed_entity_aliases": null,
+                        "allowed_policies": [
+                            "fixture-widen"
+                        ],
+                        "allowed_policies_glob": null,
+                        "disallowed_policies": null,
+                        "disallowed_policies_glob": null,
+                        "id": "auth/token/roles/fixture-ci",
+                        "namespace": null,
+                        "orphan": false,
+                        "path_suffix": "",
+                        "renewable": true,
+                        "role_name": "fixture-ci",
+                        "token_bound_cidrs": null,
+                        "token_explicit_max_ttl": 0,
+                        "token_max_ttl": 0,
+                        "token_no_default_policy": false,
+                        "token_num_uses": 0,
+                        "token_period": 0,
+                        "token_policies": null,
+                        "token_ttl": 0,
+                        "token_type": "default-service"
+                    },
+                    "sensitive_values": {
+                        "allowed_policies": [
+                            false
+                        ]
+                    }
+                },
+                {
+                    "address": "vault_userpass_auth_backend_user.alice",
+                    "mode": "managed",
+                    "type": "vault_userpass_auth_backend_user",
+                    "name": "alice",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "alias_metadata": null,
+                        "mount": "fixture-userpass",
+                        "namespace": null,
+                        "password_hash_wo": null,
+                        "password_hash_wo_version": null,
+                        "password_wo": null,
+                        "password_wo_version": 1,
+                        "token_bound_cidrs": null,
+                        "token_explicit_max_ttl": null,
+                        "token_max_ttl": null,
+                        "token_no_default_policy": null,
+                        "token_num_uses": null,
+                        "token_period": null,
+                        "token_policies": [
+                            "fixture-narrow"
+                        ],
+                        "token_ttl": null,
+                        "token_type": "default",
+                        "username": "fixture-alice"
+                    },
+                    "sensitive_values": {
+                        "password_hash_wo": true,
+                        "password_wo": true,
+                        "token_policies": [
+                            false
+                        ]
+                    },
+                    "depends_on": [
+                        "vault_auth_backend.userpass"
+                    ]
                 }
             ],
             "child_modules": [

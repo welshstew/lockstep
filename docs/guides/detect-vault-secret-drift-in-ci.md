@@ -50,7 +50,7 @@ jobs:
       pull-requests: write     # the PR comment
     steps:
       - uses: actions/checkout@v4
-      - uses: welshstew/lockstep@v1.0.0
+      - uses: welshstew/lockstep@v1.1.0
         with:
           left-addr: https://vault-prod.example.com
           left-name: prod
@@ -66,6 +66,33 @@ jobs:
 - **The step fails** on drift that fails the check (exit 1), or when it couldn't compare (exit 2). `fail-on-drift: false` only reports. The outputs are `exit-code`, `new` (how many differences fail the check) and `report-dir`. The reports are `drift.yaml`, `drift.json`, `drift.sarif` and `drift.md`, so you can upload them with `actions/upload-artifact`.
 - **Code scanning** shows drift as alerts on the right side's `mount/path`, and closes them when the drift is gone. Uploading needs code scanning to be available for the repository (public repositories, or GitHub Advanced Security). Without it, set `sarif: false`.
 - **Pull requests from forks** get a read-only token, so the action can't comment there. The job summary still has the report.
+
+### Reviewing OpenTofu plans with the action
+
+The same action reviews the access changes in an OpenTofu plan when you give it `tofu-plan`: what each policy and role change does, on real secrets when it can reach Vault, with the result as SARIF and a pull request comment (see [Reviewing an OpenTofu plan](../cli.md#reviewing-an-opentofu-plan)).
+
+```yaml
+permissions:
+  contents: read
+  id-token: write          # Vault's JWT auth
+  security-events: write   # SARIF upload
+  pull-requests: write     # the review comment
+
+steps:
+  - uses: actions/checkout@v7
+  - run: |
+      tofu init -input=false
+      tofu plan -input=false -out plan.out
+      tofu show -json plan.out > plan.json
+  - uses: welshstew/lockstep@v1
+    with:
+      tofu-plan: plan.json
+      vault-addr: https://vault.example.com   # leave out for a review by meaning only
+      mount: app-config
+      role: ci
+```
+
+`fail-on` takes the review's values here (`widen`, the default, `finding`, `change` or `never`). The reports are `review.md`, `review.sarif` and `review.json`. The plan file holds every sensitive value in plain text: don't upload it as an artifact.
 
 ### Without the action
 
@@ -83,7 +110,7 @@ jobs:
     permissions: {id-token: write, contents: read}
     steps:
       - name: Install the Lockstep CLI
-        run: pipx install "git+https://github.com/welshstew/lockstep@v1.0.0#subdirectory=backend"
+        run: pipx install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
 
       - name: Get an ID token for Vault (JWT auth)
         run: |

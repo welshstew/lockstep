@@ -1,5 +1,5 @@
 name: Lockstep drift check
-description: Compare secrets between two Vault or OpenBao locations, fail on new drift, and report it as SARIF and a PR comment. Never shows values.
+description: Compare secrets between two Vault or OpenBao locations, or review an OpenTofu plan's access changes; fail the check, and report as SARIF and a PR comment. Never shows values.
 author: Lockstep
 branding:
   icon: git-pull-request
@@ -7,8 +7,8 @@ branding:
 
 inputs:
   left-addr:
-    description: "The first Vault's address, e.g. https://vault.prod.example.com"
-    required: true
+    description: "The first Vault's address, e.g. https://vault.prod.example.com (needed to compare)"
+    required: false
   right-addr:
     description: "The second Vault's address (default: the same Vault, to compare two mounts or prefixes)"
     required: false
@@ -55,7 +55,7 @@ inputs:
     description: "A waivers file (path, key, owner, reason, expires); an expired waiver fails the check"
     required: false
   fail-on:
-    description: "any, new or changed (default: new with a baseline, any without)"
+    description: "Comparing: any, new or changed (default: new with a baseline, any without). With tofu-plan: widen (default), finding, change or never"
     required: false
   trusted-keys:
     description: "Public keys that may sign the baseline and waivers, as LOCKSTEP_PLAN_TRUSTED_KEYS JSON ([{name, key}]). Public: a variable, not a secret. A signed file is then checked, and an edited one fails the step"
@@ -101,6 +101,15 @@ inputs:
     description: "Also compare each secret's custom metadata"
     required: false
     default: "false"
+  tofu-plan:
+    description: "Review this OpenTofu plan instead of comparing: the output of `tofu show -json plan.out`. Reports what its policy and role changes do to access"
+    required: false
+  vault-addr:
+    description: "With tofu-plan: the Vault the plan is for (default: left-addr). Adds what the changes do on real secrets and who holds each policy; without it the review is meaning only"
+    required: false
+  namespace:
+    description: "With tofu-plan: the Vault Enterprise namespace (default: left-namespace)"
+    required: false
   sarif:
     description: "Upload the SARIF report to GitHub code scanning (needs permissions: security-events: write)"
     required: false
@@ -114,7 +123,7 @@ inputs:
     required: false
     default: "true"
   report-dir:
-    description: "Where the reports go (drift.yaml, drift.json, drift.sarif, drift.md)"
+    description: "Where the reports go (drift.yaml, drift.json, drift.sarif, drift.md; with tofu-plan review.md, review.sarif, review.json)"
     required: false
     default: lockstep-report
   python-version:
@@ -128,10 +137,10 @@ inputs:
 
 outputs:
   exit-code:
-    description: "0: no drift that fails the check, 1: drift, 2: couldn't compare"
+    description: "0: nothing that fails the check, 1: drift (or, with tofu-plan, access changes that fail it), 2: couldn't compare or review"
     value: ${{ steps.compare.outputs.exit-code }}
   new:
-    description: "How many differences fail the check (new, not waived)"
+    description: "How many differences (or, with tofu-plan, access changes) fail the check"
     value: ${{ steps.compare.outputs.new }}
   report-dir:
     description: "The directory with the reports"
@@ -189,6 +198,9 @@ runs:
         INPUT_CA_CERT: ${{ inputs.ca-cert }}
         INPUT_INCLUDE_CUSTOM_METADATA: ${{ inputs.include-custom-metadata }}
         INPUT_REPORT_DIR: ${{ inputs.report-dir }}
+        INPUT_TOFU_PLAN: ${{ inputs.tofu-plan }}
+        INPUT_VAULT_ADDR: ${{ inputs.vault-addr }}
+        INPUT_NAMESPACE: ${{ inputs.namespace }}
       run: '"$RUNNER_TEMP/lockstep/bin/python" -m lockstep.cli.github_action run'
 
     - name: Upload SARIF
@@ -196,7 +208,7 @@ runs:
       continue-on-error: true
       uses: github/codeql-action/upload-sarif@v4
       with:
-        sarif_file: ${{ inputs.report-dir }}/drift.sarif
+        sarif_file: ${{ steps.compare.outputs.sarif-file }}
         category: lockstep-${{ steps.compare.outputs.comment-key }}
 
     - name: Comment on the pull request
@@ -206,6 +218,7 @@ runs:
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_REPORT_DIR: ${{ inputs.report-dir }}
         INPUT_COMMENT_KEY: ${{ steps.compare.outputs.comment-key }}
+        INPUT_COMMENT_FILE: ${{ steps.compare.outputs.comment-file }}
       run: '"$RUNNER_TEMP/lockstep/bin/python" -m lockstep.cli.github_action comment'
 
     - name: Result
@@ -215,7 +228,7 @@ runs:
         FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
       run: |
         case "$CODE" in
-          0) echo "No drift that fails the check." ;;
-          1) if [ "$FAIL_ON_DRIFT" = "true" ]; then exit 1; fi; echo "Drift found (fail-on-drift is false)." ;;
-          *) echo "The comparison couldn't run (exit ${CODE:-?}); see the Compare step."; exit 2 ;;
+          0) echo "Nothing that fails the check." ;;
+          1) if [ "$FAIL_ON_DRIFT" = "true" ]; then exit 1; fi; echo "The check found something (fail-on-drift is false)." ;;
+          *) echo "The check couldn't run (exit ${CODE:-?}); see the Compare step."; exit 2 ;;
         esac

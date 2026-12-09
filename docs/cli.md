@@ -28,7 +28,7 @@ With [pipx](https://pipx.pypa.io/), which installs the CLI into its own virtual 
 
 ```sh
 # a release (recommended); the CLI is in v0.2.0 and later
-pipx install "git+https://github.com/welshstew/lockstep@v1.0.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
 
 # or the latest code on main
 pipx install "git+https://github.com/welshstew/lockstep#subdirectory=backend"
@@ -39,7 +39,7 @@ lockstep --version
 [uv](https://docs.astral.sh/uv/) works the same way:
 
 ```sh
-uv tool install "git+https://github.com/welshstew/lockstep@v1.0.0#subdirectory=backend"
+uv tool install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
 ```
 
 To move to another release, run the same command with the new tag and `--force` (`pipx install --force ...`, `uv tool install --force ...`). To remove the CLI, run `pipx uninstall lockstep` or `uv tool uninstall lockstep`.
@@ -48,7 +48,7 @@ If you'd rather use a plain virtual environment:
 
 ```sh
 python3 -m venv ~/.venvs/lockstep
-~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.0.0#subdirectory=backend"
+~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
 ~/.venvs/lockstep/bin/lockstep --help
 ```
 
@@ -62,7 +62,7 @@ Every release image (`ghcr.io/welshstew/lockstep`, v0.2.0 and later, for amd64 a
 docker run --rm -it --entrypoint lockstep \
   -e VAULT_ADDR -e VAULT_TOKEN \
   -v "$PWD:/work" -w /work \
-  ghcr.io/welshstew/lockstep:1.0.0 \
+  ghcr.io/welshstew/lockstep:1.1.0 \
   compare --mount app-config -o report.yaml
 ```
 
@@ -80,7 +80,7 @@ A shell alias makes the image feel like an installed command:
 
 ```sh
 alias lockstep='docker run --rm -it --entrypoint lockstep -e VAULT_ADDR -e VAULT_TOKEN -e VAULT_NAMESPACE \
-  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.0.0'
+  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.1.0'
 ```
 
 ## Logging in
@@ -526,7 +526,7 @@ lockstep policy suggest --vault-addr https://vault-dev --mount app-config --patt
 
 ### Reviewing an OpenTofu plan
 
-`lockstep policy review` reads a saved OpenTofu (or Terraform) plan and says what its changes to Vault policies and auth roles do to access. It's meant for the pull request that changes them: `tofu plan` shows the text that changes, this shows who can now do what.
+`lockstep policy review` reads a saved OpenTofu (or Terraform) plan and says what its changes to Vault policies, auth roles and the other things that hand out policies or logins do to access. It's meant for the pull request that changes them: `tofu plan` shows the text that changes, this shows who can now do what.
 
 ```sh
 tofu plan -out plan.out
@@ -551,11 +551,44 @@ Exit 1: access widens (--fail-on widen).
 
 - **Policies** are compared by meaning, as in `policy compare`. Each change *widens* (a capability gained on a path), *narrows* (only lost), is *mixed* (both, or allowed parameters changed, or a path narrowed or removed that a broader rule still matches: Vault uses the most specific match, so that can widen access), is *format* (formatting only), or is *unknown* (its text is only known at apply, or doesn't parse). New and deleted policies are marked; one that holds `deny` rules is *mixed*, since a deny takes access away from tokens that also hold other policies.
 - **Roles** (Kubernetes, JWT/OIDC and AppRole): the fields that change, in plain words, and what they do. Fewer bindings, `*`, more policies, longer-lived tokens or no secret ID let more in; a change to a field that can't be ranked counts as *mixed*, and a field only known at apply makes the role *unknown*. The checks from the web UI's **Roles** run on the role as it will be after the plan.
-- **Across the plan:** a policy the plan deletes while a role still names it.
-- **What it reads:** only `vault_policy` and the three role resources of the `hashicorp/vault` provider. A plan holds every sensitive value in plain text, Vault secrets included: everything else in it is skipped, and nothing from it is kept.
+- **Other grants and auth methods:** identity groups (`vault_identity_group`, `vault_identity_group_policies`), userpass users, LDAP groups and token roles are ranked by the policies they hand out (more widens), and for groups by their members; a token role also by its allowed and disallowed policies, orphan and renewable tokens and lifetimes. An auth method (`vault_auth_backend`, `vault_jwt_auth_backend`) widens when it's added and narrows when it's removed; pointing it at another issuer, discovery URL, JWKS URL or client is *mixed*, with a warning saying what it now trusts.
+- **Across the plan:** a policy the plan deletes while a role still names it, and (as a note, never a failure) a policy the plan creates and grants.
+- **What it reads:** only these resource types of the `hashicorp/vault` provider, and only the fields it compares. A plan holds every sensitive value in plain text, Vault secrets included: everything else in it is skipped, and nothing from it is kept.
 - `--fail-on` decides what exits 1: `widen` (the default: access that widens, is mixed or can't be judged), `finding` (warnings and errors), `change` (anything but formatting), or `never`.
-- `--format text|markdown|json` (`lockstep schema policy-review` describes the JSON); `--out FILE` writes it to a file, such as a pull request comment.
-- **Exit codes:** 0 nothing `--fail-on` counts, 1 something it counts, 2 couldn't review (not a plan, not JSON). It needs no Vault connection.
+- `--format text|markdown|json|sarif` (`lockstep schema policy-review` describes the JSON); `--out FILE` writes it to a file. `-o FILE` (repeatable) writes the same review in the format the file's name gives (`.md`, `.sarif`, `.json`, anything else text), so one run can make the pull request comment and the SARIF for code scanning. SARIF has one result per change and finding, located at the plan file, with the resource address as the logical location.
+- **Exit codes:** 0 nothing `--fail-on` counts, 1 something it counts, 2 couldn't review (not a plan, not JSON, or a Vault asked for that can't be reached or logged in to).
+
+#### With a Vault: secrets and who's affected
+
+By default the review needs no Vault connection. Give `--vault-addr` (or `LOCKSTEP_VAULT_ADDR`) and the usual `--vault-*` login options, and it also says what each policy change does on real secrets and who holds the policy. `VAULT_ADDR` alone, as `tofu` uses it, doesn't turn this on. A read-only token is enough: it reads policies, auth roles, identity groups, mounts and secret *names*, never values.
+
+```sh
+lockstep policy review --plan plan.json --vault-addr "$VAULT_ADDR" --mount app-config \
+    -o review.md -o review.sarif
+```
+
+```text
+lockstep policy review: 2 changes in access (plan.json, OpenTofu 1.13.10)
+
+widens   vault_policy.payments_app  (payments-app)
+           path "app-config/data/payments/*"  [read] → [read, update]
+           on app-config: write gained on 2 secrets (payments/api, payments/db)
+           granted by: auth/jwt/role/gh-deploy (this plan), auth/kubernetes/role/payments
+
+widens   vault_jwt_auth_backend_role.deploy  (auth/jwt/role/gh-deploy)  new
+           Bound claims  (none) → {repository: acme/payments}
+           Policies  (none) → payments-app
+
+Vault: https://vault.example.com (Vault 2.2.2)
+· who's affected covers Kubernetes, JWT/OIDC and AppRole roles and identity groups; userpass users, LDAP groups, token roles and entities in Vault aren't looked up
+
+Exit 1: access widens (--fail-on widen).
+```
+
+- **On real secrets:** the policy before and after are each run through Explain on the KV v2 mounts its changed paths touch (or the `--mount` mounts, repeatable), and the review counts the secrets whose see-names, read, write, delete, destroy or history answer changes, naming up to ten. Each policy is explained on its own: this is what the change does, not a token's total access. A mount larger than `LOCKSTEP_MAX_TREE_SECRETS` gives counts marked "at least".
+- **Granted by:** the Kubernetes, JWT/OIDC and AppRole roles and identity groups in Vault that hold the policy, and the roles and grants in the plan that will (marked *this plan*). The plan's version of a role wins over Vault's.
+- **Policies that won't exist:** a role or grant in the plan that names a policy that's in neither Vault nor the plan, or that the plan deletes.
+- **Notes** list what the token couldn't read, and what wasn't looked at: changes in another namespace than the connection's are reviewed by meaning only, and so is a plan that configures several `vault` providers (aliases), since the review can't tell which Vault each resource is for.
 
 ## Configuration
 

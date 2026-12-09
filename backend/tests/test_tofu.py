@@ -5,11 +5,11 @@ The fixtures in fixtures/tofu are real OpenTofu output (make-fixtures.sh). Their
 """
 
 import copy
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
-
 from lockstep import tofu
 
 FIX = Path(__file__).parent / "fixtures" / "tofu"
@@ -32,7 +32,7 @@ def test_reads_policies_and_roles_from_state():
     assert "auth/jwt/role/fixture-deploy" in objs and "auth/kubernetes/role/fixture-app" in objs
     assert set(objs["policy:fixture-widen"].values) == {"name", "policy"}
     assert objs["auth/jwt/role/fixture-deploy"].values["bound_claims"] == {"repository": "acme/payments"}
-    assert all(o.type in ("vault_policy", *tofu.ROLE_KINDS) for o in objs.values())
+    assert all(o.type in tofu.TYPES for o in objs.values())
     assert MARKER not in repr(objs)
 
 
@@ -45,7 +45,7 @@ def test_reads_plan_changes_and_drops_everything_else():
     assert by["policy:fixture-gone"].after is None and by["policy:fixture-gone"].actions == ("delete",)
     assert by["policy:fixture-fresh"].before is None
     assert 'capabilities = ["read", "update"]' in by["policy:fixture-widen"].after.values["policy"]
-    assert all(c.type in ("vault_policy", *tofu.ROLE_KINDS) for c in changes)
+    assert all(c.type in tofu.TYPES for c in changes)
     assert MARKER not in repr(changes)
 
 
@@ -99,6 +99,53 @@ def test_namespaces_are_kept():
     assert objs["policy:fixture-widen"].namespace == "team-a" and objs["policy:fixture-narrow"].namespace is None
 
 
+# --------------------------------------------------------------------------- reader: grants and auth methods
+
+
+def _plan(changes: list[dict]) -> dict:
+    return {"format_version": "1.2", "terraform_version": "1.13.10", "resource_changes": changes}
+
+
+def _rc(address: str, type_: str, before: dict | None, after: dict | None) -> dict:
+    actions = ["create"] if before is None else ["delete"] if after is None else ["update"]
+    return {"address": address, "mode": "managed", "type": type_, "name": address.split(".")[-1],
+            "provider_name": "registry.opentofu.org/hashicorp/vault",
+            "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}}}
+
+
+def test_reads_grants_and_auth_methods_from_the_plan():
+    changes, _ = tofu.read_plan(_doc("plan.json"))
+    by = {c.key: c for c in changes}
+    alice = by["auth/fixture-userpass/users/fixture-alice"]
+    assert alice.after.values["token_policies"] == ["fixture-narrow", "fixture-widen"]
+    assert "password_wo" not in alice.after.values
+    assert by["identity/group/fixture-ops"].type == "vault_identity_group"
+    assert "fixture-fresh" in by["auth/token/roles/fixture-ci"].after.values["allowed_policies"]
+    assert by["sys/auth/fixture-gone-auth"].actions == ("delete",)
+
+
+def test_every_type_keeps_only_its_listed_fields():
+    for c in tofu.read_plan(_doc("plan.json"))[0]:
+        for o in (c.before, c.after):
+            if o:
+                assert set(o.values) <= tofu.TYPES[c.type].fields
+
+
+def test_jwt_auth_backend_drops_its_client_secret():
+    doc = _plan([_rc("vault_jwt_auth_backend.gh", "vault_jwt_auth_backend", None,
+                     {"path": "jwt", "type": "jwt", "oidc_client_secret": MARKER,
+                      "bound_issuer": "https://token.actions.githubusercontent.com"})])
+    (c,), _ = tofu.read_plan(doc)
+    assert c.key == "sys/auth/jwt" and "oidc_client_secret" not in c.after.values
+
+
+def test_counts_vault_provider_configurations():
+    assert tofu.vault_providers(_doc("plan.json")) == 1
+    doc = {**_doc("plan.json"), "configuration": {"provider_config": {
+        "vault": {"name": "vault"}, "vault.prod": {"name": "vault", "alias": "prod"}}}}
+    assert tofu.vault_providers(doc) == 2
+
+
 # --------------------------------------------------------------------------- review
 
 from lockstep.policy import review as rv
@@ -122,9 +169,9 @@ def role(kind: str, values: dict | None, name: str = "r", mount: str | None = No
 
 
 def ch(before: tofu.TofuObject | None, after: tofu.TofuObject | None, actions: tuple[str, ...] = ("update",),
-       unknown: tuple[str, ...] = ()) -> tofu.TofuChange:
+       unknown: tuple[str, ...] = (), address: str | None = None) -> tofu.TofuChange:
     ref = after or before
-    return tofu.TofuChange(address=ref.address, type=ref.type, key=ref.key, namespace=None, actions=actions,
+    return tofu.TofuChange(address=address or ref.address, type=ref.type, key=ref.key, namespace=None, actions=actions,
                            before=before, after=after, unknown=unknown)
 
 
@@ -220,6 +267,75 @@ def test_approle_secret_id_turned_off_widens():
     assert r.kind == "widens"
 
 
+# --------------------------------------------------------------------------- review: grants and auth methods
+
+
+def grant(type_: str, values: dict, name: str = "g") -> tofu.TofuObject:
+    return tofu.TofuObject(address=f"{type_}.{name}", type=type_, key=tofu.TYPES[type_].key(values, f"{type_}.{name}"),
+                           namespace=None, values=values)
+
+
+def one_role(change: tofu.TofuChange) -> rv.RoleReview:
+    r = rv.review([change], {})
+    assert len(r.roles) == 1
+    return r.roles[0]
+
+
+def test_grants_rank_by_the_policies_they_hand_out():
+    g = lambda pols: grant("vault_identity_group", {"name": "ops", "policies": pols})
+    assert one_role(ch(g(["a"]), g(["a", "b"]))).kind == "widens"
+    assert one_role(ch(g(["a", "b"]), g(["a"]))).kind == "narrows"
+    assert one_role(ch(g(["a"]), g(["b"]))).kind == "mixed"
+    assert one_role(ch(None, g(["a"]), ("create",))).kind == "widens"
+
+
+def test_more_group_members_widen():
+    g = lambda m: grant("vault_identity_group", {"name": "ops", "policies": ["a"], "member_entity_ids": m})
+    assert one_role(ch(g(["e1"]), g(["e1", "e2"]))).kind == "widens"
+    assert one_role(ch(g([]), g(["e1"]))).kind == "widens"  # no members: nobody had it
+    assert one_role(ch(g(["e1"]), g([]))).kind == "narrows"
+
+
+def test_token_role_ranking():
+    t = lambda **kw: grant("vault_token_auth_backend_role", {"role_name": "ci", **kw})
+    assert one_role(ch(t(allowed_policies=["a"]), t(allowed_policies=["a", "b"]))).kind == "widens"
+    assert one_role(ch(t(allowed_policies=["a"]), t(allowed_policies=[]))).kind == "widens"  # no limit any more
+    assert one_role(ch(t(disallowed_policies=["root-ish"]), t(disallowed_policies=[]))).kind == "widens"
+    assert one_role(ch(t(orphan=False), t(orphan=True))).kind == "widens"
+    assert one_role(ch(t(token_period=0), t(token_period=3600))).kind == "widens"
+
+
+def test_auth_methods():
+    a = lambda **kw: grant("vault_jwt_auth_backend", {"path": "jwt", "type": "jwt", **kw})
+    assert one_role(ch(None, a(), ("create",))).kind == "widens"
+    assert one_role(ch(a(), None, ("delete",))).kind == "narrows"
+    r = one_role(ch(a(oidc_discovery_url="https://a.example"), a(oidc_discovery_url="https://b.example")))
+    assert r.kind == "mixed" and any("now trusts https://b.example" in f.message for f in r.findings)
+    assert one_role(ch(a(bound_issuer="https://a.example"), a())).kind == "widens"
+    assert one_role(ch(a(description="x"), a(description="y"))).kind == "formatting"
+
+
+def test_ldap_group_from_a_synthetic_change():
+    g = lambda pols: grant("vault_ldap_auth_backend_group", {"backend": "ldap", "groupname": "dev", "policies": pols})
+    r = one_role(ch(g(["a"]), g(["a", "b"])))
+    assert r.key == "auth/ldap/groups/dev" and r.kind == "widens"
+
+
+def test_deleted_policy_finding_respects_namespaces():  # phase 1's deferred minor
+    gone = dataclasses.replace(ch(pol("p", P('"read"')), None, ("delete",)), namespace="team-a")
+    holder = ch(None, role("jwt", {"token_policies": ["p"]}), ("create",))  # no namespace: the provider's
+    assert not rv.review([gone, holder], {}).findings
+
+
+def test_created_and_granted_is_a_note_not_a_finding():
+    new = ch(None, pol("fresh", P('"read"')), ("create",))
+    holder = ch(None, role("jwt", {"token_policies": ["fresh"]}, name="gh"), ("create",))
+    r = rv.review([new, holder], {})
+    assert r.notes == ["fresh is created and granted in this plan (auth/jwt/role/gh)"]
+    assert not r.findings  # the role's own lint findings aside, the note never fails a check
+    assert rv.fails(r, "finding") == rv.fails(r.model_copy(update={"notes": []}), "finding")
+
+
 def test_deleted_policy_still_named_by_a_role_in_the_plan_is_a_finding():
     r = rv.review([ch(pol("gone", P('"read"')), None, ("delete",)),
                    ch(role("jwt", {**JWT, "bound_subject": "x", "token_policies": ["gone"]}),
@@ -296,6 +412,36 @@ def test_cli_review_wrong_file_exits_2(capsys):
 def test_schema_policy_review(capsys):
     assert main(["schema", "policy-review"]) == 0
     assert '"policies"' in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- SARIF and several outputs
+
+
+def test_sarif_one_result_per_change_and_finding(tmp_path):
+    out = tmp_path / "r.sarif"
+    assert main(["policy", "review", "--plan", str(FIX / "plan.json"), "-o", str(out)]) == 1
+    doc = json.loads(out.read_text())
+    res = doc["runs"][0]["results"]
+    assert {r["ruleId"] for r in res} >= {"access/widens", "access/narrows", "finding"}
+    widen = next(r for r in res if r["locations"][0]["logicalLocations"][0]["fullyQualifiedName"] == "vault_policy.widen")
+    assert widen["level"] == "error"
+    assert all(r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "plan.json" for r in res)
+    assert MARKER not in out.read_text()
+
+
+def test_several_outputs_from_one_review(tmp_path):
+    outs = [tmp_path / n for n in ("r.md", "r.sarif", "r.json", "r.txt")]
+    main(["policy", "review", "--plan", str(FIX / "plan.json"), *[a for o in outs for a in ("-o", str(o))]])
+    assert outs[0].read_text().startswith("## Vault access changes")
+    assert json.loads(outs[2].read_text())["fails"] is True
+    assert outs[3].read_text().startswith("lockstep policy review:")
+
+
+def test_markdown_keeps_addresses_with_spaces_and_pipes():
+    from lockstep.cli import review_report
+    r = rv.review([ch(pol("p", P('"read"')), pol("p", P('"read", "update"')), address='vault_policy.x["a b|c"]')], {})
+    md = review_report.render(r, "markdown", "widen", "plan.json")
+    assert '`vault_policy.x["a b\\|c"]`' in md
 
 
 # --------------------------------------------------------------------------- lockstep policy diff --tofu-state
@@ -465,3 +611,233 @@ def test_a_resource_without_a_namespace_follows_the_connection(tmp_path):
     assert set(texts) == {"p", "q"} and any("1 policy in another namespace" in w for w in warnings)
     texts, _, _ = read_policy_states([str(f)], None)
     assert set(texts) == {"p"}
+
+
+# --------------------------------------------------------------------------- review with a Vault (dev stack's Vault A)
+
+import contextlib
+import secrets as _secrets
+
+
+@contextlib.asynccontextmanager
+async def vault_a_client(token: str = "root-a"):
+    from conftest import VAULT_A
+    from lockstep.config import Settings
+    from lockstep.vault import VaultClient
+    async with VaultClient(VAULT_A, Settings(session_key=_secrets.token_hex(32)), token=token) as v:
+        yield v
+
+
+@contextlib.contextmanager
+def role_on_vault_a(mount: str, name: str, **fields):
+    """A Kubernetes auth role on Vault A, on a mount of its own (CI's Vault has no kubernetes mount)."""
+    import httpx
+    from conftest import VAULT_A
+    a = httpx.Client(base_url=f"{VAULT_A}/v1/", headers={"X-Vault-Token": "root-a"}, timeout=10)
+    a.post(f"sys/auth/{mount}", json={"type": "kubernetes"}).raise_for_status()
+    try:
+        body = {"bound_service_account_names": ["app"], "bound_service_account_namespaces": ["rv"], **fields}
+        a.post(f"auth/{mount}/role/{name}", json=body).raise_for_status()
+        yield
+    finally:
+        a.delete(f"sys/auth/{mount}")
+
+
+@pytest.fixture
+def limited_token(vaults):
+    import httpx
+    a = httpx.Client(base_url=f"{vaults[0]}/v1/", headers={"X-Vault-Token": "root-a"}, timeout=10)
+    name = f"rv-limited-{_secrets.token_hex(3)}"
+    a.put(f"sys/policies/acl/{name}", json={"policy": 'path "sys/policies/acl*" { capabilities = ["read", "list"] }'}
+          ).raise_for_status()
+    tok = a.post("auth/token/create", json={"policies": [name], "ttl": "10m", "no_default_policy": True}
+                 ).json()["auth"]["client_token"]
+    yield tok
+    a.post("auth/token/revoke", json={"token": tok})
+    a.delete(f"sys/policies/acl/{name}")
+
+
+async def test_who_holds_a_changed_policy(vaults, vault_a_policies):
+    from lockstep.policy.review_vault import add_vault_context
+    tag, put = vault_a_policies
+    put(f"rv-{tag}", P('"read"'))
+    with role_on_vault_a(f"k8s-{tag}", f"rv-{tag}-app", token_policies=[f"rv-{tag}"]):
+        changes = [ch(pol(f"rv-{tag}", P('"read"')), pol(f"rv-{tag}", P('"read", "update"'))),
+                   ch(None, role("jwt", {"token_policies": [f"rv-{tag}", f"nope-{tag}"]}, name=f"rv-{tag}-gh"),
+                      ("create",))]
+        r = rv.review(changes, {})
+        async with vault_a_client() as v:
+            await add_vault_context(r, changes, v, addr=vaults[0], namespace=None, mounts=[], max_secrets=5000)
+    assert r.policies[0].granted_by == [f"auth/jwt/role/rv-{tag}-gh (this plan)", f"auth/k8s-{tag}/role/rv-{tag}-app"]
+    assert any(f"names nope-{tag}, which won't exist" in f for f in r.findings)
+    assert r.vault.product and any("aren't looked up" in n for n in r.vault.notes)
+
+
+async def test_other_namespace_stays_meaning_only(vaults):
+    from lockstep.policy.review_vault import add_vault_context
+    c = dataclasses.replace(ch(pol("x", P('"read"')), pol("x", P('"read", "update"'))), namespace="team-z")
+    r = rv.review([c], {})
+    async with vault_a_client() as v:
+        await add_vault_context(r, [c], v, addr=vaults[0], namespace=None, mounts=[], max_secrets=5000)
+    assert r.policies[0].granted_by == [] and any("team-z" in n and "meaning only" in n for n in r.vault.notes)
+
+
+async def test_a_token_that_cannot_read_roles_gets_notes(vaults, limited_token):
+    from lockstep.policy.review_vault import add_vault_context
+    c = ch(pol("x", P('"read"')), pol("x", P('"read", "update"')))
+    r = rv.review([c], {})
+    async with vault_a_client(limited_token) as v:
+        await add_vault_context(r, [c], v, addr=vaults[0], namespace=None, mounts=[], max_secrets=5000)
+    assert r.policies[0].kind == "widens" and r.vault is not None
+    assert any("identity groups" in n for n in r.vault.notes)
+
+
+class _Explained:
+    def __init__(self, out: dict):
+        self.out = out
+
+    def count_allowed(self, col: str) -> int:
+        return sum(1 for row in self.out["rows"] if row["cells"][col]["ok"])
+
+
+async def explain_on(v, mount: str, text: str) -> _Explained:
+    from lockstep.policy.explain import explain
+    from lockstep.policy.hcl import parse_policy
+    return _Explained(explain([parse_policy(text, "x")], mount, (await v.kv_tree(mount)).secrets))
+
+
+async def test_secrets_whose_answers_change(vaults, vault_a_policies):
+    from lockstep.policy.review_vault import add_vault_context
+    tag, _ = vault_a_policies
+    before, after = P('"read"', "app-config/data/payments/*"), P('"read", "update"', "app-config/data/payments/*")
+    c = ch(pol(f"rv-{tag}", before), pol(f"rv-{tag}", after))
+    r = rv.review([c], {})
+    async with vault_a_client() as v:
+        await add_vault_context(r, [c], v, addr=vaults[0], namespace=None, mounts=[], max_secrets=5000)
+        direct = await explain_on(v, "app-config", after)
+    write = next(s for s in r.policies[0].secrets if s.column == "write")
+    assert write.mount == "app-config" and write.gained == direct.count_allowed("write") and write.lost == 0
+    assert "payments/db" in write.examples and len(write.examples) <= 10
+    assert not any(s.column == "read" for s in r.policies[0].secrets)  # read didn't change
+
+
+async def test_cut_short_tree_says_at_least(vaults):
+    from lockstep.policy.review_vault import add_vault_context
+    c = ch(pol("x", P('"read"', "app-config/data/*")), pol("x", P('"read", "update"', "app-config/data/*")))
+    r = rv.review([c], {})
+    async with vault_a_client() as v:
+        await add_vault_context(r, [c], v, addr=vaults[0], namespace=None, mounts=["app-config"], max_secrets=1)
+    assert r.policies[0].secrets and all(s.at_least for s in r.policies[0].secrets)
+    assert any("cut short" in n for n in r.vault.notes)
+
+
+async def test_not_a_kv2_mount_is_a_note(vaults):
+    from lockstep.policy.review_vault import add_vault_context
+    c = ch(pol("x", P('"read"')), pol("x", P('"read", "update"')))
+    r = rv.review([c], {})
+    async with vault_a_client() as v:
+        await add_vault_context(r, [c], v, addr=vaults[0], namespace=None, mounts=["sys"], max_secrets=10)
+    assert any("sys" in n and "KV v2" in n for n in r.vault.notes)
+
+
+# --------------------------------------------------------------------------- lockstep policy review --vault-addr
+
+
+@pytest.fixture
+def no_vault_env(monkeypatch):
+    for var in ("VAULT_ADDR", "VAULT_TOKEN", "VAULT_NAMESPACE", "LOCKSTEP_VAULT_ADDR", "LOCKSTEP_VAULT_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def test_review_stays_offline_with_only_vault_addr(no_vault_env, capsys):
+    no_vault_env.setenv("VAULT_ADDR", "http://127.0.0.1:1")  # nothing listens there
+    assert main(["policy", "review", "--plan", str(FIX / "plan.json")]) == 1
+    assert "Vault:" not in capsys.readouterr().out
+
+
+def test_review_unreachable_vault_exits_2(no_vault_env, capsys):
+    no_vault_env.setenv("LOCKSTEP_VAULT_TOKEN", "x")
+    assert main(["policy", "review", "--plan", str(FIX / "plan.json"), "--vault-addr", "http://127.0.0.1:1"]) == 2
+
+
+def test_review_against_vault_a(vaults, vault_a_policies, capsys):
+    rc = main(["policy", "review", "--plan", str(FIX / "plan.json"), "--vault-addr", vaults[0], "--mount", "app-config"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "Vault: " + vaults[0] in out and "granted by:" in out
+    assert MARKER not in out
+
+
+def test_several_vault_providers_skip_the_context(tmp_path, vaults, vault_a_policies, capsys):
+    doc = json.loads((FIX / "plan.json").read_text())
+    doc.setdefault("configuration", {})["provider_config"] = {"vault": {"name": "vault"},
+                                                              "vault.prod": {"name": "vault", "alias": "prod"}}
+    (tmp_path / "p.json").write_text(json.dumps(doc))
+    assert main(["policy", "review", "--plan", str(tmp_path / "p.json"), "--vault-addr", vaults[0]]) == 1
+    assert "2 Vault providers" in capsys.readouterr().out
+
+
+def test_marker_never_appears_with_vault_in_any_format(vaults, vault_a_policies, tmp_path):
+    outs = [tmp_path / n for n in ("r.md", "r.sarif", "r.json", "r.txt")]
+    main(["policy", "review", "--plan", str(FIX / "plan.json"), "--vault-addr", vaults[0],
+          *[a for o in outs for a in ("-o", str(o))]])
+    assert all(MARKER not in o.read_text() for o in outs)
+    assert "granted by" in outs[0].read_text() and "granted by" in outs[3].read_text()
+
+
+async def test_a_policy_the_plan_updates_exists_after_it(vaults):
+    from lockstep.policy.review_vault import add_vault_context
+    name = f"rv-upd-{_secrets.token_hex(3)}"  # not in Vault: the plan's state says it is, and apply writes it
+    changes = [ch(pol(name, P('"read"')), pol(name, P('"read", "update"'))),
+               ch(None, role("jwt", {"token_policies": [name]}, name="gh"), ("create",))]
+    r = rv.review(changes, {})
+    async with vault_a_client() as v:
+        await add_vault_context(r, changes, v, addr=vaults[0], namespace=None, mounts=[], max_secrets=10)
+    assert not any("won't exist" in f for f in r.findings)
+
+
+def test_grant_fields_have_readable_labels():
+    t = lambda pols: grant("vault_token_auth_backend_role", {"role_name": "ci", "allowed_policies": pols})
+    assert one_role(ch(t(["a"]), t(["a", "b"]))).fields[0]["label"] == "Allowed policies"
+
+
+# --------------------------------------------------------------------------- final review fixes
+
+
+async def test_holders_unseen_by_the_token_dont_read_as_nobody(vaults, limited_token):
+    from lockstep.cli.review_report import render
+    from lockstep.policy.review_vault import add_vault_context
+    c = ch(pol("x", P('"read"')), pol("x", P('"read", "update"')))
+    r = rv.review([c], {})
+    async with vault_a_client(limited_token) as v:
+        await add_vault_context(r, [c], v, addr=vaults[0], namespace=None, mounts=[], max_secrets=10)
+    out = render(r, "text", "widen", "plan.json")
+    assert "nothing in Vault or this plan" not in out
+    assert "granted by: nothing this token could see (see the notes)" in out
+
+
+def test_provider_namespace_that_differs_is_meaning_only(tmp_path, no_vault_env, capsys):
+    doc = json.loads((FIX / "plan.json").read_text())
+    doc["configuration"]["provider_config"]["vault"]["expressions"] = {"namespace": {"constant_value": "admin"}}
+    (tmp_path / "p.json").write_text(json.dumps(doc))
+    no_vault_env.setenv("LOCKSTEP_VAULT_TOKEN", "x")
+    # nothing listens there: a review that never connects exits 1 (it widens), not 2
+    assert main(["policy", "review", "--plan", str(tmp_path / "p.json"), "--vault-addr", "http://127.0.0.1:1"]) == 1
+    assert "provider's namespace admin" in capsys.readouterr().out
+    assert tofu.provider_namespace(doc) == "admin"
+    doc["configuration"]["provider_config"]["vault"]["expressions"] = {"namespace": {"references": ["var.ns"]}}
+    assert tofu.provider_namespace(doc) == "?"
+
+
+async def test_out_of_scope_deleted_policy_findings_are_kept(vaults):
+    from lockstep.policy.review_vault import add_vault_context
+    gone = dataclasses.replace(ch(pol("p", P('"read"')), None, ("delete",)), namespace="team-a")
+    there = dataclasses.replace(ch(None, role("jwt", {"token_policies": ["p"]}, name="a"), ("create",)),
+                                namespace="team-a")
+    here = ch(None, role("jwt", {"token_policies": [f"nope-{_secrets.token_hex(3)}"]}, name="b"), ("create",))
+    r = rv.review([gone, there, here], {})
+    assert any("which this plan deletes" in f for f in r.findings)
+    async with vault_a_client() as v:
+        await add_vault_context(r, [gone, there, here], v, addr=vaults[0], namespace=None, mounts=[], max_secrets=10)
+    assert any(f.startswith("auth/jwt/role/a still names p") for f in r.findings)
+    assert any("won't exist" in f for f in r.findings)

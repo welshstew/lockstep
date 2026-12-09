@@ -30,7 +30,7 @@ From [continuous-drift.md](docs/proposals/continuous-drift.md).
 - [ ] **Connection probes** ([connection-probes.md](docs/proposals/connection-probes.md)). Check that database, LDAP and HTTP credentials stored in Vault still work.
 - [ ] **Review an OpenTofu plan's access changes** ([opentofu-plan-review.md](docs/proposals/opentofu-plan-review.md)).
   - [x] Phase 1: `lockstep policy review --plan`, meaning only (policies and Kubernetes/JWT/AppRole roles), text/Markdown/JSON, `--fail-on`.
-  - [ ] Phase 2: on real secrets and who's affected (`--vault-addr`/`--mount`), SARIF, the Action's `tofu-plan` input, more resource types.
+  - [x] Phase 2: on real secrets and who's affected (`--vault-addr`/`--mount`), SARIF, the Action's `tofu-plan` input, more resource types. Left for later: `--vault-for ALIAS=ADDR`; userpass users, LDAP groups, token roles and entities looked up in Vault as holders.
   - [ ] Phase 3: the web UI, with the plan filtered in the browser before upload.
 - [ ] **Lockstep alongside OpenTofu-managed Vaults** ([opentofu-state-and-codify.md](docs/proposals/opentofu-state-and-codify.md)).
   - [x] Part D: snippets without values in state (#184); the dev seed's userpass users on `vault_userpass_auth_backend_user` with a write-only password.

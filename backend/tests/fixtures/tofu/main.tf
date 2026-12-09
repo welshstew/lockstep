@@ -83,3 +83,41 @@ resource "vault_kv_secret_v2" "other" {
   name      = "fixture-other"
   data_json = jsonencode({ password = var.changed ? "MARKER-SECRET-after" : "MARKER-SECRET-before" })
 }
+
+# Other things that hand out policies, and auth methods (phase 2 of the review)
+variable "alice_password" {
+  type      = string
+  default   = "fixture-only"
+  sensitive = true
+}
+
+resource "vault_auth_backend" "userpass" {
+  type = "userpass"
+  path = "fixture-userpass"
+}
+
+resource "vault_userpass_auth_backend_user" "alice" {
+  mount               = vault_auth_backend.userpass.path
+  username            = "fixture-alice"
+  password_wo         = var.alice_password
+  password_wo_version = 1
+  token_policies      = var.changed ? ["fixture-narrow", "fixture-widen"] : ["fixture-narrow"]
+}
+
+resource "vault_identity_group" "ops" {
+  name     = "fixture-ops"
+  type     = "internal"
+  policies = var.changed ? ["fixture-narrow", "fixture-widen"] : ["fixture-widen"]
+}
+
+resource "vault_token_auth_backend_role" "ci" {
+  role_name        = "fixture-ci"
+  allowed_policies = var.changed ? ["fixture-fresh", "fixture-widen"] : ["fixture-widen"]
+  orphan           = false
+}
+
+resource "vault_auth_backend" "gone" {
+  count = var.changed ? 0 : 1
+  type  = "approle"
+  path  = "fixture-gone-auth"
+}

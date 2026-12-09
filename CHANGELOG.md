@@ -5,8 +5,21 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
+Lockstep now reviews OpenTofu and Terraform changes to Vault before they're applied. `lockstep policy review --plan` says what a plan does to access, and with a Vault it says which real secrets change and who holds each policy. The GitHub Action posts that review on the pull request. `lockstep policy diff --tofu-state` finds the policies in Vault that no state manages.
+
+**Upgrading from 1.0:** nothing to change. In Browse → Snippets the OpenTofu / Terraform write block now needs `hashicorp/vault` 5.0+ and OpenTofu or Terraform 1.11+; it's a snippet to copy, not something Lockstep runs.
+
+### Security
+- **Base images:** the latest Red Hat Hardened Image builds, with the expat fixes (CVE-2026-137992, CVE-2026-141595).
+- **Dependencies:** FastAPI 0.165.2, uvicorn 0.55.0, pydantic-settings 2.16.4, cryptography 51.0.1, Vite 8.4.1.
+
 ### Added
 - **`lockstep policy review --plan`:** what an OpenTofu (or Terraform) plan's changes to Vault policies and auth roles do to access, from `tofu show -json plan.out`. Policies by meaning (widens, narrows, mixed, formatting only), roles by what they let in, with the role checks run on the result. Text, Markdown or JSON, and `--fail-on` for a CI gate. Reads only policy and role resources: the rest of the plan, secret values included, is skipped. See [Reviewing an OpenTofu plan](docs/cli.md#reviewing-an-opentofu-plan).
+- **`lockstep policy review --vault-addr`:** with a Vault (read-only), the review also counts the secrets whose Explain answers change for each policy change, naming up to ten, lists the roles and identity groups that hold the policy, in Vault and in the plan, and finds policies a role will name that won't exist. Without `--vault-addr` it still needs no Vault, even when `VAULT_ADDR` is set.
+- **`lockstep policy review`: more resource types, SARIF and several outputs.** Identity groups, userpass users, LDAP groups, token roles and auth methods are reviewed too. `--format sarif`, and `-o FILE` (repeatable) writes one review in several formats.
+- **GitHub Action: `tofu-plan`.** Reviews an OpenTofu plan instead of comparing, with `vault-addr` and `namespace` for the Vault part; posts the review as the pull request comment and uploads its SARIF. `left-addr` is no longer required by `action.yml` (comparing still needs it).
 - **`lockstep policy diff --tofu-state`:** compare the policies OpenTofu state manages (`tofu show -json`) with a live Vault, by meaning: *in step*, *different*, *missing from Vault*, and *unmanaged* for policies in Vault that no state manages, which `tofu plan` can't report. Several states at once. See [Policies](docs/cli.md#policies).
 
 ### Changed

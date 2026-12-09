@@ -21,13 +21,30 @@ import yaml
 from pydantic import ValidationError
 
 from ..api.connections import client_for
-from ..api.policies import (ExplainError, PastedPolicy, SidePolicies, compare_sets, read_all, run_compare, run_explain,
-                            run_suggest)
+from ..api.policies import (
+    ExplainError,
+    PastedPolicy,
+    SidePolicies,
+    compare_sets,
+    read_all,
+    run_compare,
+    run_explain,
+    run_suggest,
+)
 from ..policy.bundle import BundlePolicy, TerraformOptions, build_bundle
 from ..policy.compare import PolicyProfile
 from ..vault import VaultError
-from .connect import (CliError, SIDES, add_side_args, add_tls_args, cli_settings, connect, connect_both, default_name,
-                      revoke)
+from .connect import (
+    SIDES,
+    CliError,
+    add_side_args,
+    add_tls_args,
+    cli_settings,
+    connect,
+    connect_both,
+    default_name,
+    revoke,
+)
 
 MARK = {True: "✓", False: "·"}
 
@@ -102,14 +119,22 @@ def add_parsers(sub) -> None:
                                     "auth roles do to access: capabilities gained or lost per path, formatting-only "
                                     "changes, roles that let more in, and findings. Reads only vault_policy and "
                                     "Kubernetes, JWT/OIDC and AppRole role resources: everything else in the plan, "
-                                    "secret values included, is skipped. No Vault connection. "
+                                    "secret values included, is skipped. With --vault-addr, also what it changes "
+                                    "on real secrets and who holds each policy (read-only). "
                                     "Exit codes: 0 nothing --fail-on counts, 1 something it counts, 2 error.")
     r.add_argument("--plan", required=True, metavar="FILE", help="the output of `tofu show -json plan.out`")
     r.add_argument("--fail-on", default="widen", choices=("widen", "finding", "change", "never"),
                    help="what exits 1: access that widens (or can't be judged; the default), findings, any change "
                         "in access, or nothing")
-    r.add_argument("--format", default="text", choices=("text", "markdown", "json"), help="output format")
+    r.add_argument("--format", default="text", choices=("text", "markdown", "json", "sarif"), help="output format")
     r.add_argument("--out", metavar="FILE", help="write the review here instead of to standard output")
+    r.add_argument("-o", "--output", dest="outputs", action="append", default=[], metavar="FILE",
+                   help="also write the review here, in the format its name gives (.md, .sarif, .json; "
+                        "anything else is text); repeatable")
+    r.add_argument("--mount", action="append", default=[], metavar="MOUNT",
+                   help="KV v2 mount to count secrets on (default: the mounts the changed paths touch); repeatable")
+    add_side_args(r, "vault", locations=False)
+    add_tls_args(r)
 
     s = psub.add_parser("suggest", help="suggest policies from how a mount's secrets are laid out",
                         description="Detect a layout such as <app>/<env>/... (or use --pattern) and suggest policies "
@@ -161,7 +186,7 @@ async def run(args) -> int:
     if args.policy_command == "export":
         return run_export_cli(args)
     if args.policy_command == "review":
-        return run_review_cli(args)
+        return await run_review_cli(args)
     if args.policy_command != "explain":
         raise CliError(f"unknown action {args.policy_command}")
     if not (args.names or args.file or args.me):
@@ -446,107 +471,67 @@ async def run_diff_cli(args) -> int:
 
 # --------------------------------------------------------------------------- review (OpenTofu plans)
 
-KIND_LABEL = {"widens": "widens", "narrows": "narrows", "mixed": "mixed", "formatting": "format", "unknown": "unknown"}
-FAIL_REASON = {"widen": "access widens", "finding": "findings", "change": "access changes"}
+async def run_review_cli(args) -> int:
+    import os
 
-
-def _val(v) -> str:
-    if v is None or v == [] or v == {}:
-        return "(none)"
-    if isinstance(v, dict):
-        return "{" + ", ".join(f"{k}: {_val(x)}" for k, x in v.items()) + "}"
-    if isinstance(v, list):
-        return ", ".join(str(x) for x in v)
-    return str(v)
-
-
-def _caps(c: list[str] | None) -> str:
-    return "—" if c is None else "[" + ", ".join(c) + "]"
-
-
-def _review_items(r) -> list[tuple[str, list[str]]]:
-    """(kind, lines) per policy and role change, in plan order."""
-    out = []
-    for p in r.policies:
-        note = ("  formatting only, same access" if p.kind == "formatting" else "  new" if p.created
-                else "  deleted" if p.deleted else "  can't judge: decided at apply, or doesn't parse"
-                if p.kind == "unknown" else "")
-        lines = [f"{KIND_LABEL[p.kind]:<9}{p.address}  ({p.name}){note}"]
-        for rule in p.rules:
-            extra = "  (parameters change)" if rule.get("left_extra") != rule.get("right_extra") else ""
-            lines.append(f"{'':11}path \"{rule['path']}\"  {_caps(rule['left'])} → {_caps(rule['right'])}{extra}")
-        out.append((p.kind, lines))
-    for x in r.roles:
-        note = "  new" if "create" in x.actions and "delete" not in x.actions else (
-            "  deleted" if x.actions == ["delete"] else "")
-        lines = [f"{KIND_LABEL[x.kind]:<9}{x.address}  ({x.key}){note}"]
-        lines += [f"{'':11}{f['label']}  {_val(f['before'])} → {_val(f['after'])}" for f in x.fields]
-        lines += [f"{'':11}{'⚠' if f.level in ('error', 'warn') else '·'} {f.message}" for f in x.findings]
-        out.append((x.kind, lines))
-    return out
-
-
-def render_review_text(r, fail_on: str, source: str = "") -> str:
-    from ..policy.review import fails
-    items = _review_items(r)
-    n = sum(k != "formatting" for k, _ in items)
-    where = ", ".join(x for x in (source, f"OpenTofu {r.tool_version}" if r.tool_version else "") if x)
-    lines = [f"lockstep policy review: {n} change{'' if n == 1 else 's'} in access" + (f" ({where})" if where else ""), ""]
-    if not items:
-        lines.append("No changes to Vault policies or roles in this plan.")
-    for _, block in items:
-        lines += [*block, ""]
-    lines += [f"⚠ {f}" for f in r.findings] + ([""] if r.findings else [])
-    if fails(r, fail_on):
-        lines.append(f"Exit 1: {FAIL_REASON[fail_on]} (--fail-on {fail_on}).")
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def render_review_markdown(r, fail_on: str, source: str = "") -> str:
-    from ..policy.review import fails
-    items = _review_items(r)
-    n = sum(k != "formatting" for k, _ in items)
-    md = ["## Vault access changes in this plan", "",
-          f"{n} change{'' if n == 1 else 's'} in access" + (f" in `{source}`" if source else "")
-          + (f", OpenTofu {r.tool_version}" if r.tool_version else "") + ".", ""]
-    if items:
-        md += ["| Change | Resource |", "|---|---|"]
-        md += [f"| {KIND_LABEL[k]} | `{block[0].split()[1]}` |" for k, block in items]
-        md.append("")
-        for _, block in items:
-            md += ["<details>", f"<summary><code>{block[0].split()[1]}</code></summary>", "", "```text", *block, "```",
-                   "", "</details>", ""]
-    md += [f"- ⚠ {f}" for f in r.findings] + ([""] if r.findings else [])
-    if fails(r, fail_on):
-        md.append(f"**Fails the check:** {FAIL_REASON[fail_on]} (`--fail-on {fail_on}`).")
-    return "\n".join(md).rstrip() + "\n"
-
-
-def run_review_cli(args) -> int:
     from .. import tofu
-    from ..policy.review import fails, review
+    from ..policy.review import VaultContext, fails, review
+    from .review_report import format_for_path, render
     try:
         _, doc = tofu.load(args.plan)
         changes, meta = tofu.read_plan(doc)
     except tofu.TofuError as e:
         raise CliError(str(e) if args.plan in str(e) else f"{args.plan}: {e}") from e
     r = review(changes, meta)
+    # Only when asked: $VAULT_ADDR alone (set for tofu itself) never turns the Vault part on
+    if args.vault_addr or os.environ.get("LOCKSTEP_VAULT_ADDR"):
+        from .connect import resolve_targets
+        t = resolve_targets(args, sides=("vault",))["vault"]
+        n, pns = tofu.vault_providers(doc), tofu.provider_namespace(doc)
+        note = None
+        if n > 1:
+            note = (f"this plan configures {n} Vault providers (aliases), so --vault-addr can't tell which "
+                    "resources it's for: meaning only")
+        elif pns == "?":
+            note = ("the plan's vault provider sets its namespace from an expression, so it can't be matched "
+                    "with --vault-namespace: meaning only")
+        elif pns is not None and pns != (t.namespace or "").strip("/"):
+            note = (f"the plan's vault provider uses the provider's namespace {pns}, not "
+                    f"{t.namespace or 'the root namespace'} (--vault-namespace): meaning only")
+        if note:
+            r.vault = VaultContext(addr=t.addr, namespace=t.namespace, product="", version=None, notes=[note])
+        else:
+            await _review_on_vault(r, changes, t, args)
     source = Path(args.plan).name
-    if args.format == "json":
-        text = json.dumps({**r.model_dump(), "fail_on": args.fail_on, "fails": fails(r, args.fail_on)},
-                          indent=2, ensure_ascii=False) + "\n"
-    elif args.format == "markdown":
-        text = render_review_markdown(r, args.fail_on, source)
-    else:
-        text = render_review_text(r, args.fail_on, source)
-    if args.out:
+    targets = [(args.out, args.format)] if args.out or not args.outputs else []
+    targets += [(o, format_for_path(o)) for o in args.outputs]
+    for path, fmt in targets:
+        text = render(r, fmt, args.fail_on, source)
+        if not path:
+            print(text, end="")
+            continue
         try:
-            Path(args.out).write_text(text)
+            Path(path).write_text(text)
         except OSError as e:
-            raise CliError(f"can't write {args.out}: {e.strerror}") from e
-    else:
-        print(text, end="")
+            raise CliError(f"can't write {path}: {e.strerror}") from e
     return 1 if fails(r, args.fail_on) else 0
+
+
+async def _review_on_vault(r, changes, t, args) -> None:
+    from ..policy.review_vault import add_vault_context
+    settings = cli_settings(args)
+    try:
+        conn = await connect(t, settings, default_name(t.addr))
+    except VaultError as e:
+        raise CliError(f"Vault: {e}") from e
+    try:
+        async with client_for(conn, settings) as v:
+            await add_vault_context(r, changes, v, addr=t.addr, namespace=t.namespace, mounts=args.mount,
+                                    max_secrets=settings.max_tree_secrets)
+    except VaultError as e:
+        raise CliError(f"Vault: {e}") from e
+    finally:
+        await revoke(conn, settings)
 
 
 # --------------------------------------------------------------------------- suggest, export

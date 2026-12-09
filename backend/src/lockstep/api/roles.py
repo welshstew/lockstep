@@ -17,19 +17,29 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from .. import writepolicy
 from ..config import Settings, get_settings
 from ..policy.compare import PolicyProfile
-from ..policy.roles import LABELS, TEMPLATES, Kind, compare_roles, kind_of, lint, normalise, policies_of
+from ..policy.roles import (
+    LABELS,
+    TEMPLATES,
+    Kind,
+    compare_roles,
+    kind_of,
+    lint,
+    normalise,
+    policies_of,
+)
 from ..session import SessionData, load_session
 from ..vault import VaultClient, VaultError
 from .connections import client_for, get_connection, vault_http_error
 from .guard import require_writable
-from .. import writepolicy
 from .policies import ExplainError, ExplainOut, run_explain
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
@@ -243,24 +253,40 @@ async def granting(session: Sess, settings: Conf, conn_id: str = Query(), policy
     conn = get_connection(session, conn_id)
     async with client_for(conn, settings) as v:
         try:
-            ms = await auth_mounts(v)
+            scan = await scan_grants(v)
         except VaultError as e:
             raise vault_http_error(e) from e
-        found, unreadable = [], []
-        for m in ms:
-            try:
-                roles, _ = await read_roles(v, m["path"])
-            except VaultError:
-                unreadable.append(m["path"])
-                continue
-            for n, r in sorted(roles.items()):
-                if policy in policies_of(normalise(m["kind"], r)):
-                    found.append({"mount": m["path"], "kind": m["kind"], "role": n})
-        from .identity import read_groups
+    return {"policy": policy,
+            "roles": [{"mount": m, "kind": k, "role": n} for m, k, n, pols in scan.roles if policy in pols],
+            "unreadable_mounts": scan.unreadable,
+            "groups": [n for n, pols in sorted(scan.groups.items()) if policy in pols],
+            "groups_missing": scan.groups_missing}
+
+
+@dataclass
+class GrantScan:
+    roles: list[tuple[str, str, str, list[str]]]  # (mount, kind, role, policies)
+    unreadable: list[str]  # auth mounts whose roles couldn't be listed
+    groups: dict[str, list[str]]  # identity group -> policies
+    groups_missing: list[str]
+
+
+async def scan_grants(v: VaultClient) -> GrantScan:
+    """Every role in the supported auth mounts the token may read, and every identity group, with
+    the policies each grants. Used by "which roles grant" and by `lockstep policy review`."""
+    ms = await auth_mounts(v)
+    roles, unreadable = [], []
+    for m in ms:
         try:
-            groups, gmissing = await read_groups(v)
+            found, _ = await read_roles(v, m["path"])
         except VaultError:
-            groups, gmissing = {}, ["identity groups"]
-    return {"policy": policy, "roles": found, "unreadable_mounts": unreadable,
-            "groups": [n for n, g in sorted(groups.items()) if policy in (g.get("policies") or [])],
-            "groups_missing": gmissing}
+            unreadable.append(m["path"])
+            continue
+        roles += [(m["path"], m["kind"], n, policies_of(normalise(m["kind"], r))) for n, r in sorted(found.items())]
+    from .identity import read_groups
+    try:
+        groups, gmissing = await read_groups(v)
+    except VaultError:
+        groups, gmissing = {}, ["identity groups"]
+    return GrantScan(roles=roles, unreadable=unreadable,
+                     groups={n: list(g.get("policies") or []) for n, g in groups.items()}, groups_missing=gmissing)

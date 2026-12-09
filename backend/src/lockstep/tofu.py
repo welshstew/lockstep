@@ -12,6 +12,7 @@ See docs/proposals/opentofu-plan-review.md and docs/proposals/opentofu-state-and
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -21,6 +22,8 @@ from .policy.roles import FIELDS, TF_RESOURCE
 MAX_BYTES = 256 * 1024 * 1024
 PROVIDER_SUFFIX = "/hashicorp/vault"  # registry.opentofu.org/… or registry.terraform.io/…
 ROLE_KINDS: dict[str, str] = {resource: kind for kind, resource in TF_RESOURCE.items()}
+GRANT_KINDS = {"identity-group", "identity-group-policies", "userpass", "ldap-group", "token-role"}
+AUTH_KIND = "auth-method"
 SKIPPED_ACTIONS = (("no-op",), ("read",), ("forget",))  # forget: a `removed` block leaves it in Vault
 
 
@@ -32,10 +35,59 @@ class TofuError(ValueError):
 
 
 @dataclass(frozen=True)
+class TypeSpec:
+    kind: str
+    fields: frozenset[str]
+    key: Callable[[dict[str, Any], str], str]  # (allow-listed values, address) -> key
+
+
+def _part(v: Any, fallback: str) -> str:
+    return str(v).strip("/") if v not in (None, "") else fallback
+
+
+def _role_key(v: dict, a: str) -> str:
+    return f"auth/{_part(v.get('backend'), '?')}/role/{_part(v.get('role_name'), a)}"
+
+
+_TOKEN = {"token_ttl", "token_max_ttl", "token_period"}
+TYPES: dict[str, TypeSpec] = {
+    "vault_policy": TypeSpec("policy", frozenset({"name", "policy"}), lambda v, a: f"policy:{v.get('name') or a}"),
+    **{resource: TypeSpec(kind, frozenset({"backend", "role_name", *FIELDS[kind]}), _role_key)
+       for resource, kind in ROLE_KINDS.items()},
+    "vault_identity_group": TypeSpec(
+        "identity-group",
+        frozenset({"name", "type", "policies", "member_entity_ids", "member_group_ids", "external_policies"}),
+        lambda v, a: f"identity/group/{_part(v.get('name'), a)}"),
+    "vault_identity_group_policies": TypeSpec(
+        "identity-group-policies", frozenset({"group_name", "group_id", "policies", "exclusive"}),
+        lambda v, a: f"identity/group/{_part(v.get('group_name') or v.get('group_id'), a)}"),
+    "vault_userpass_auth_backend_user": TypeSpec(
+        "userpass", frozenset({"mount", "username", "token_policies", "token_bound_cidrs", *_TOKEN}),
+        lambda v, a: f"auth/{_part(v.get('mount'), 'userpass')}/users/{_part(v.get('username'), a)}"),
+    "vault_ldap_auth_backend_group": TypeSpec(
+        "ldap-group", frozenset({"backend", "groupname", "policies"}),
+        lambda v, a: f"auth/{_part(v.get('backend'), 'ldap')}/groups/{_part(v.get('groupname'), a)}"),
+    "vault_token_auth_backend_role": TypeSpec(
+        "token-role",
+        frozenset({"role_name", "allowed_policies", "allowed_policies_glob", "disallowed_policies",
+                   "disallowed_policies_glob", "orphan", "renewable", "token_policies", "token_explicit_max_ttl",
+                   "path_suffix", *_TOKEN}),
+        lambda v, a: f"auth/token/roles/{_part(v.get('role_name'), a)}"),
+    "vault_auth_backend": TypeSpec(
+        AUTH_KIND, frozenset({"path", "type", "local", "description"}),
+        lambda v, a: f"sys/auth/{_part(v.get('path') or v.get('type'), a)}"),
+    "vault_jwt_auth_backend": TypeSpec(
+        AUTH_KIND, frozenset({"path", "type", "local", "description", "bound_issuer", "oidc_discovery_url",
+                              "jwks_url", "oidc_client_id", "default_role"}),
+        lambda v, a: f"sys/auth/{_part(v.get('path'), 'jwt')}"),
+}
+
+
+@dataclass(frozen=True)
 class TofuObject:
     address: str
     type: str
-    key: str  # "policy:<name>" or "auth/<mount>/role/<name>"
+    key: str  # "policy:<name>", "auth/<mount>/role/<name>", "identity/group/<name>", "sys/auth/<path>", …
     namespace: str | None
     values: dict[str, Any]  # allow-listed fields only
 
@@ -50,30 +102,50 @@ class TofuChange:
     before: TofuObject | None
     after: TofuObject | None
     unknown: tuple[str, ...]  # allow-listed fields only known at apply
+    provider_key: str | None = None  # the configuration's provider_config_key, when the plan has it
 
 
 def _known(type_: str, provider: str | None) -> bool:
-    return bool(provider) and str(provider).endswith(PROVIDER_SUFFIX) and (type_ == "vault_policy" or type_ in ROLE_KINDS)
-
-
-def _allowed(type_: str) -> set[str]:
-    if type_ == "vault_policy":
-        return {"name", "policy"}
-    return {"backend", "role_name", *FIELDS[ROLE_KINDS[type_]]}
-
-
-def _key(type_: str, values: dict[str, Any], address: str) -> str:
-    if type_ == "vault_policy":
-        return f"policy:{values.get('name') or address}"
-    return f"auth/{str(values.get('backend') or '?').strip('/')}/role/{values.get('role_name') or address}"
+    return bool(provider) and str(provider).endswith(PROVIDER_SUFFIX) and type_ in TYPES
 
 
 def _object(address: str, type_: str, raw: Any) -> TofuObject | None:
     if not isinstance(raw, dict):
         return None
-    values = {k: v for k, v in raw.items() if k in _allowed(type_) and v is not None}
-    return TofuObject(address=address, type=type_, key=_key(type_, values, address),
+    spec = TYPES[type_]
+    values = {k: v for k, v in raw.items() if k in spec.fields and v is not None}
+    return TofuObject(address=address, type=type_, key=spec.key(values, address),
                       namespace=raw.get("namespace") or None, values=values)
+
+
+def vault_providers(doc: dict) -> int:
+    """How many `vault` provider configurations (the default and each alias) the plan declares."""
+    pc = (doc.get("configuration") or {}).get("provider_config") if isinstance(doc.get("configuration"), dict) else None
+    if not isinstance(pc, dict):
+        return 1
+    n = sum(1 for v in pc.values() if isinstance(v, dict) and v.get("name") == "vault")
+    return max(n, 1)
+
+
+def provider_namespace(doc: dict) -> str | None:
+    """The namespace set on the default `vault` provider block: its value, "?" when it comes from an
+    expression only known at apply, or None when the block sets none."""
+    conf = doc.get("configuration")
+    pc = conf.get("provider_config") if isinstance(conf, dict) else None
+    vault = pc.get("vault") if isinstance(pc, dict) else None
+    ns = ((vault or {}).get("expressions") or {}).get("namespace") if isinstance(vault, dict) else None
+    if not isinstance(ns, dict):
+        return None
+    value = ns.get("constant_value")
+    return str(value).strip("/") if isinstance(value, str) and value.strip("/") else "?"
+
+
+def _provider_keys(doc: dict) -> dict[str, str]:
+    conf = doc.get("configuration")
+    root = conf.get("root_module") if isinstance(conf, dict) else None
+    res = root.get("resources") if isinstance(root, dict) else None
+    return {r["address"]: r["provider_config_key"] for r in res or []
+            if isinstance(r, dict) and isinstance(r.get("address"), str) and isinstance(r.get("provider_config_key"), str)}
 
 
 def load(path: str) -> tuple[Literal["plan", "state"], dict]:
@@ -136,6 +208,7 @@ def read_plan(doc: dict) -> tuple[list[TofuChange], dict[str, str]]:
         raise TofuError("this is OpenTofu state, not a plan: make one with `tofu plan -out plan.out`, "
                         "then `tofu show -json plan.out`")
     changes: list[TofuChange] = []
+    keys = _provider_keys(doc)
     rcs = doc.get("resource_changes") or []
     if not isinstance(rcs, list):
         raise TofuError(_SHAPE)
@@ -154,10 +227,11 @@ def read_plan(doc: dict) -> tuple[list[TofuChange], dict[str, str]]:
         address = rc.get("address", "?")
         before, after = _object(address, type_, ch.get("before")), _object(address, type_, ch.get("after"))
         unknown_raw = ch.get("after_unknown") if isinstance(ch.get("after_unknown"), dict) else {}
-        unknown = tuple(sorted(k for k, v in unknown_raw.items() if v is True and k in _allowed(type_)))
+        unknown = tuple(sorted(k for k, v in unknown_raw.items() if v is True and k in TYPES[type_].fields))
         ref = after or before
         changes.append(TofuChange(address=address, type=type_, key=ref.key if ref else address,
                                   namespace=ref.namespace if ref else None, actions=actions,
-                                  before=before, after=after, unknown=unknown))
+                                  before=before, after=after, unknown=unknown,
+                                  provider_key=keys.get(address.split("[")[0])))
     return changes, {"tool_version": str(doc.get("terraform_version", "")),
                      "format_version": str(doc.get("format_version", ""))}

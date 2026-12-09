@@ -1,6 +1,7 @@
 """The GitHub Action (action.yml at the repository root) runs this module.
 
-  python -m lockstep.cli.github_action run       compare, write the reports and the step outputs
+  python -m lockstep.cli.github_action run       compare (or, with tofu-plan, review an OpenTofu plan),
+                                                 write the reports and the step outputs
   python -m lockstep.cli.github_action comment   post or update the pull request comment
 
 Inputs arrive as INPUT_* environment variables, set from `with:` by action.yml, never
@@ -110,6 +111,69 @@ def build(report_dir: Path) -> tuple[list[str], dict[str, str]]:
     return args, env
 
 
+def _login_env(which: str) -> tuple[list[str], dict[str, str]]:
+    """One side's login options and environment, from the auth inputs (jwt or token)."""
+    auth = inp("auth", "jwt")
+    if auth == "jwt":
+        args = ["--" + which + "-auth", "jwt", "--" + which + "-auth-mount", inp("jwt-mount", "jwt")]
+        if role := inp(f"{which}-role") or inp("role"):
+            args += ["--" + which + "-role", role]
+        return args, {f"LOCKSTEP_{which.upper()}_JWT": oidc_token(inp("audience", "vault"))}
+    if auth == "token":
+        token = inp("left-token") or inp("token")
+        if not token:
+            raise ActionError("auth: token needs left-token (a Vault token, from a secret).")
+        print(f"::add-mask::{token}")
+        return [], {f"LOCKSTEP_{which.upper()}_TOKEN": token}
+    raise ActionError(f"auth must be jwt or token, not {auth!r}.")
+
+
+REVIEW_FILES = ("review.md", "review.sarif", "review.json")
+
+
+def build_review(report_dir: Path) -> tuple[list[str], dict[str, str]]:
+    """The `lockstep policy review` arguments for tofu-plan, and the environment for the login.
+    Without vault-addr (or left-addr) the review is meaning only: no Vault, no login."""
+    args = ["policy", "review", "--plan", inp("tofu-plan")]
+    if v := inp("fail-on"):
+        args += ["--fail-on", v]
+    env: dict[str, str] = {}
+    addr = inp("vault-addr") or inp("left-addr")
+    if addr:
+        args += ["--vault-addr", addr]
+        if ns := inp("namespace") or inp("left-namespace"):
+            args += ["--vault-namespace", ns]
+        if m := inp("mount"):
+            args += ["--mount", m]
+        if inp("ca-cert"):
+            args += ["--ca-cert", inp("ca-cert")]
+        login, env = _login_env("vault")
+        args += login
+    report_dir.mkdir(parents=True, exist_ok=True)
+    for name in REVIEW_FILES:
+        args += ["-o", str(report_dir / name)]
+    return args, env
+
+
+def files(report_dir: Path, review: bool) -> tuple[Path, Path]:
+    """(SARIF file, Markdown file for the summary and the comment) of either mode."""
+    return (report_dir / ("review.sarif" if review else "drift.sarif"),
+            report_dir / ("review.md" if review else "drift.md"))
+
+
+def _failing_items(data: dict) -> int:
+    fail_on = data.get("fail_on", "widen")
+    kinds = [p["kind"] for p in data.get("policies", [])] + [r["kind"] for r in data.get("roles", [])]
+    if fail_on == "widen":
+        return sum(k in ("widens", "mixed", "unknown") for k in kinds)
+    if fail_on == "change":
+        return sum(k != "formatting" for k in kinds)
+    if fail_on == "finding":
+        return len(data.get("findings", [])) + sum(f["level"] in ("error", "warn") for r in data.get("roles", [])
+                                                   for f in r.get("findings", []))
+    return 0
+
+
 def _output(name: str, value: str) -> None:
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8") as f:
@@ -118,8 +182,9 @@ def _output(name: str, value: str) -> None:
 
 def run() -> int:
     report_dir = Path(inp("report-dir", "lockstep-report"))
+    review = bool(inp("tofu-plan"))
     try:
-        args, env = build(report_dir)
+        args, env = build_review(report_dir) if review else build(report_dir)
     except ActionError as e:
         print(f"::error title=Lockstep::{e}")
         _output("exit-code", "2")
@@ -136,7 +201,20 @@ def run() -> int:
                 os.environ[k] = v
     _output("exit-code", str(code))
     _output("report-dir", str(report_dir))
-    md = report_dir / "drift.md"
+    sarif, md = files(report_dir, review)
+    _output("sarif-file", str(sarif))
+    _output("comment-file", str(md))
+    if review:
+        if code in (0, 1) and md.is_file():
+            data = json.loads((report_dir / "review.json").read_text())
+            _output("new", str(_failing_items(data)))
+            _output("comment-key", check_key("tofu-plan", inp("tofu-plan"), "", ""))
+            if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(md.read_text() + "\n")
+            if code == 1:
+                print("::error title=Lockstep::The plan's access changes fail the check: see the job summary.")
+        return 0
     if code in (0, 1) and md.is_file():
         data = json.loads((report_dir / "drift.json").read_text())
         check = data.get("drift_check") or {}
@@ -173,7 +251,7 @@ def comment() -> int:
     """Post the Markdown summary on the pull request, or update this check's earlier comment."""
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     number = (event.get("pull_request") or {}).get("number")
-    md = Path(inp("report-dir", "lockstep-report")) / "drift.md"
+    md = Path(inp("comment-file") or Path(inp("report-dir", "lockstep-report")) / "drift.md")
     if not number or not md.is_file():
         return 0
     token = inp("github-token")

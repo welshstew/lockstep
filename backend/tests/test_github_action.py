@@ -181,3 +181,57 @@ def test_action_metadata_matches_the_runner():
     runner = Path(gha.__file__).read_text()
     for name in passed:
         assert f'"{name}"' in runner, f"the runner never reads {name}"
+
+
+# --------------------------------------------------------------------------- tofu-plan: review an OpenTofu plan
+
+PLAN = Path(__file__).parent / "fixtures" / "tofu" / "plan.json"
+
+
+def test_build_review_arguments(github, monkeypatch, tmp_path):
+    github()
+    set_inputs(monkeypatch, tofu_plan="plan.json", vault_addr="https://vault.example", mount="app-config",
+               auth="token", left_token="t0k")
+    args, env_ = gha.build_review(tmp_path)
+    assert args[:4] == ["policy", "review", "--plan", "plan.json"]
+    assert args[args.index("--vault-addr") + 1] == "https://vault.example"
+    assert args[args.index("--mount") + 1] == "app-config"
+    assert env_ == {"LOCKSTEP_VAULT_TOKEN": "t0k"} and "t0k" not in args
+    assert [args[i + 1].rsplit("/", 1)[-1] for i, a in enumerate(args) if a == "-o"] == \
+        ["review.md", "review.sarif", "review.json"]
+
+
+def test_review_without_vault_is_meaning_only(github, monkeypatch, tmp_path):
+    github()
+    set_inputs(monkeypatch, tofu_plan="plan.json")
+    args, env_ = gha.build_review(tmp_path)
+    assert "--vault-addr" not in args and env_ == {}
+
+
+def test_run_in_review_mode_writes_outputs(github, monkeypatch, tmp_path, capsys):
+    github()
+    set_inputs(monkeypatch, tofu_plan=str(PLAN), report_dir=str(tmp_path / "rep"))
+    assert gha.run() == 0
+    o = outputs(tmp_path)
+    assert o["exit-code"] == "1" and o["sarif-file"].endswith("review.sarif") and o["comment-file"].endswith("review.md")
+    assert len(o["comment-key"]) == 12 and int(o["new"]) > 0
+    md = (tmp_path / "rep" / "review.md").read_text()
+    assert "MARKER-SECRET" not in md and "## Vault access changes" in (tmp_path / "summary.md").read_text()
+    assert "::error title=Lockstep::" in capsys.readouterr().out
+
+
+def test_comment_posts_the_review(github, monkeypatch, tmp_path):
+    gh = github()
+    set_inputs(monkeypatch, tofu_plan=str(PLAN), report_dir=str(tmp_path / "rep"), github_token="gh-token")
+    gha.run()
+    o = outputs(tmp_path)
+    set_inputs(monkeypatch, comment_key=o["comment-key"], comment_file=o["comment-file"])
+    assert gha.comment() == 0
+    assert gh.comments[0].startswith(f"<!-- lockstep-drift:{o['comment-key']} -->\n## Vault access changes")
+
+
+def test_drift_mode_outputs_its_files(github, monkeypatch, tmp_path):
+    github("jwt-value")
+    set_inputs(monkeypatch, left_addr="https://a", mount="kv", report_dir=str(tmp_path / "r"))
+    gha.build(tmp_path / "r")
+    assert gha.files(tmp_path / "r", review=False) == (tmp_path / "r" / "drift.sarif", tmp_path / "r" / "drift.md")

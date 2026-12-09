@@ -1,6 +1,6 @@
 # Proposal: reviewing the access changes in an OpenTofu plan
 
-**Status:** phase 1 done (`lockstep policy review --plan`), phases 2–3 to do · **Written:** 2026-12-08 · **Owner:** unassigned
+**Status:** phases 1 and 2 done (`lockstep policy review --plan`, `--vault-addr`, SARIF, the Action's `tofu-plan`), phase 3 to do; from phase 2, `--vault-for` and looking up userpass users, LDAP groups, token roles and entities in Vault as holders are left for later · **Written:** 2026-12-08 · **Owner:** unassigned
 
 Teams that manage Vault with OpenTofu (or Terraform) change policies and auth roles through pull requests. The reviewer sees `tofu plan`: a text diff of a policy's HCL, and a list of role fields that change. That answers "what text changes". It doesn't answer the question that matters: **who can now do what, on which secrets?** A whitespace change and a real widening look much the same, and nothing says which secrets a new `update` reaches, or which workloads hold the policy.
 
