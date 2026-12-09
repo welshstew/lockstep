@@ -293,6 +293,9 @@ services:
     read_only: true
     tmpfs: [/tmp]
     entrypoint: ["python", "/drift/drift.py"]
+    # The image's health check probes the app's port; this runs a script, not the app
+    healthcheck:
+      disable: true
     environment:
       # bob is the demo's read-only user; the password is public on the demo anyway
       LOCKSTEP_LEFT_PASSWORD: password
