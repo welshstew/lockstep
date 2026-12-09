@@ -5,6 +5,13 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+### Added
+- **`lockstep policy review --plan`:** what an OpenTofu (or Terraform) plan's changes to Vault policies and auth roles do to access, from `tofu show -json plan.out`. Policies by meaning (widens, narrows, mixed, formatting only), roles by what they let in, with the role checks run on the result. Text, Markdown or JSON, and `--fail-on` for a CI gate. Reads only policy and role resources: the rest of the plan, secret values included, is skipped. See [Reviewing an OpenTofu plan](docs/cli.md#reviewing-an-opentofu-plan).
+- **`lockstep policy diff --tofu-state`:** compare the policies OpenTofu state manages (`tofu show -json`) with a live Vault, by meaning: *in step*, *different*, *missing from Vault*, and *unmanaged* for policies in Vault that no state manages, which `tofu plan` can't report. Several states at once. See [Policies](docs/cli.md#policies).
+
+### Changed
+- **Browse → Snippets: OpenTofu / Terraform without values in state.** The write block now passes values through ephemeral variables into the write-only `data_json_wo` (with `data_json_wo_version`), so they reach Vault but are never stored in state or plan files; it used `data_json`, which kept every value in state in plain text. A new read block uses the `vault_kv_secret_v2` ephemeral resource. Needs `hashicorp/vault` 5.0+ and OpenTofu or Terraform 1.11+.
+
 ## [1.0.0] - 2026-12-02
 
 The first stable release. Lockstep compares, inspects and syncs secrets across HashiCorp Vault (Community and Enterprise) and OpenBao, from the web UI, the command line, a Helm-installed CronJob or the GitHub Action, without showing values unless you ask. This release adds Vault Enterprise licences to the configuration overview and the certificate expiry dashboard, tests the whole suite against Vault Enterprise, and refreshes the base images for security fixes.

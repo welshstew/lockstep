@@ -5,7 +5,7 @@ locals {
     alice  = { token_policies = ["lockstep-admin"] }
     bob    = { token_policies = ["lockstep-readonly"] }
     carol  = { token_policies = ["lockstep-limited"] }
-    svc-ci = { token_policies = [var.svc_ci_policy], token_ttl = "15m" }
+    svc-ci = { token_policies = [var.svc_ci_policy], token_ttl = 15 * 60 }
   }
   namespace_users = {
     for pair in setproduct(var.namespaces, ["alice", "bob"]) :
@@ -17,24 +17,25 @@ locals {
   }
 }
 
-# There's no userpass user resource: write the endpoint. Reads would show the password as absent,
-# so skip them; seeding starts from empty state every run anyway (see seed.py).
-resource "vault_generic_endpoint" "user" {
-  for_each     = local.users
-  path         = "auth/userpass/users/${each.key}"
-  disable_read = true
-  data_json    = jsonencode(merge({ password = var.dev_password }, each.value))
+# The password is write-only: sent to Vault, never kept in state (hashicorp/vault 5.10+).
+resource "vault_userpass_auth_backend_user" "user" {
+  for_each            = local.users
+  mount               = "userpass"
+  username            = each.key
+  password_wo         = var.dev_password
+  password_wo_version = 1
+  token_policies      = each.value.token_policies
+  token_ttl           = lookup(each.value, "token_ttl", null)
 }
 
-resource "vault_generic_endpoint" "namespace_user" {
-  for_each     = local.namespace_users
-  namespace    = each.value.namespace
-  path         = "auth/userpass/users/${each.value.name}"
-  disable_read = true
-  data_json = jsonencode({
-    password       = var.dev_password
-    token_policies = each.value.token_policies
-  })
+resource "vault_userpass_auth_backend_user" "namespace_user" {
+  for_each            = local.namespace_users
+  namespace           = each.value.namespace
+  mount               = "userpass"
+  username            = each.value.name
+  password_wo         = var.dev_password
+  password_wo_version = 1
+  token_policies      = each.value.token_policies
 }
 
 # Sign-in with Dex: everyone read-only, apart from alice@example.com, whose identity entity

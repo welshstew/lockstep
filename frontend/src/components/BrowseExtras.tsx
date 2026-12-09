@@ -35,6 +35,36 @@ export function randomValue(bytes = 24): string {
 
 const sh = (s: string) => (/^[A-Za-z0-9_./:@-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
 
+// An HCL string literal: JSON escaping, plus HCL's own ${ and %{ templates.
+const hcl = (s: string) => JSON.stringify(s).replace(/([$%])\{/g, (_, c: string) => `${c}${c}{`);
+
+// The values go through ephemeral variables into the write-only data_json_wo, so they're sent
+// to Vault but never stored in state or plan files (hashicorp/vault 5.0+; OpenTofu 1.11+ or
+// Terraform 1.11+). data_json would keep every value in state in plain text.
+function tfWrite(mount: string, path: string, tf: string, keys: string[]): string {
+  const used = new Set<string>();
+  const vars = (keys.length ? keys : ["key"]).map((k) => {
+    const base = k.replace(/[^A-Za-z0-9_-]/g, "_").replace(/^([^A-Za-z_])/, "_$1");
+    let v = base;
+    for (let n = 2; used.has(v); n++) v = `${base}_${n}`;
+    used.add(v);
+    return [k, v] as const;
+  });
+  const w = Math.max(...vars.map(([k]) => hcl(k).length)); // aligned, as tofu fmt does
+  return [
+    ...vars.map(([, v]) => `variable "${v}" {\n  type      = string\n  sensitive = true\n  ephemeral = true\n}\n`),
+    `resource "vault_kv_secret_v2" "${tf}" {\n  mount = ${hcl(mount)}\n  name  = ${hcl(path)}\n`
+      + `  data_json_wo = jsonencode({\n${vars.map(([k, v]) => `    ${hcl(k).padEnd(w)} = var.${v}`).join("\n")}\n  })\n`
+      + `  data_json_wo_version = 1 # raise it to write new values\n}`,
+  ].join("\n");
+}
+
+// An ephemeral resource reads the secret for this run only: usable in provider blocks and
+// write-only arguments, never stored.
+const tfRead = (mount: string, path: string, tf: string) =>
+  `ephemeral "vault_kv_secret_v2" "${tf}" {\n  mount = ${hcl(mount)}\n  name  = ${hcl(path)}\n}\n`
+  + `# use it as ephemeral.vault_kv_secret_v2.${tf}.data["<key>"]`;
+
 /** CLI, API and Terraform snippets for this secret, with placeholders instead of values. */
 export function Snippets({ mount, path, keys, url, pending }: {
   mount: string; path: string; keys: string[]; url?: string | null;
@@ -59,7 +89,8 @@ export function Snippets({ mount, path, keys, url, pending }: {
   items.push(
     ["Vault CLI: versions and metadata", `vault kv metadata get -mount=${sh(mount)} ${sh(path)}`],
     ["HTTP API (curl)", `curl -s -H "X-Vault-Token: $VAULT_TOKEN" "$VAULT_ADDR/v1/${mount}/data/${path}"`],
-    ["Terraform (hashicorp/vault)", `resource "vault_kv_secret_v2" "${tf}" {\n  mount = "${mount}"\n  name  = "${path}"\n  data_json = jsonencode({\n${keys.map((k) => `    ${JSON.stringify(k)} = var.${k.replace(/[^A-Za-z0-9_]/g, "_")}`).join("\n")}\n  })\n}`],
+    ["OpenTofu / Terraform: write, values kept out of state", tfWrite(mount, path, tf, keys)],
+    ["OpenTofu / Terraform: read, without state", tfRead(mount, path, tf)],
   );
   const copy = (label: string, text: string) => navigator.clipboard?.writeText(text).then(() => { setCopied(label); setTimeout(() => setCopied(null), 1500); });
   return (

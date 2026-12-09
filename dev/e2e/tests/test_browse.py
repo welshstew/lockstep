@@ -237,6 +237,12 @@ def test_snippets_and_theme(page, sandbox, vault_a):
     expect(snippets).to_contain_text(f"vault kv get -mount=app-config {sandbox}/snip")
     expect(snippets).to_contain_text("user=<user>")
     expect(snippets).to_contain_text('resource "vault_kv_secret_v2"')
+    # values only through write-only data_json_wo and ephemeral variables, never into state
+    expect(snippets).to_contain_text('"user" = var.user')
+    expect(snippets).to_contain_text("data_json_wo_version = 1")
+    expect(snippets).to_contain_text("ephemeral = true")
+    expect(snippets).to_contain_text('ephemeral "vault_kv_secret_v2"')
+    expect(snippets).not_to_contain_text("data_json = ")
     expect(snippets).not_to_contain_text("=u ")
     page.get_by_label("Theme").select_option("dark")
     assert page.evaluate("document.documentElement.dataset.theme") == "dark"

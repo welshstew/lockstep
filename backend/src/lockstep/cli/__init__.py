@@ -158,10 +158,10 @@ def parser() -> argparse.ArgumentParser:
                                "installation that makes plans, and add the public key to LOCKSTEP_PLAN_TRUSTED_KEYS on "
                                "the ones that apply them. The private key is printed once; keep it in a secret store.")
 
-    s = sub.add_parser("schema", help="print a JSON Schema (report, export, import rules or policy profile)",
+    s = sub.add_parser("schema", help="print a JSON Schema (report, export, import rules, policy profile or policy review)",
                        description=f"Print the JSON Schema of a Lockstep file. report (the default, also at "
                                    f"{report_mod.SCHEMA_URL}): editors use it to complete and check `action:` values.")
-    s.add_argument("kind", nargs="?", choices=("report", "export", "import-rules", "policy-profile", "suggest-pattern"), default="report")
+    s.add_argument("kind", nargs="?", choices=("report", "export", "import-rules", "policy-profile", "suggest-pattern", "policy-review"), default="report")
     return p
 
 
@@ -473,9 +473,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "schema":
         from .. import exports
         from ..policy.compare import profile_schema
+        from ..policy.review import review_schema
         from ..policy.suggest import pattern_schema
         schema = {"report": report_mod.schema, "export": exports.schema, "import-rules": exports.rules_schema,
-                  "policy-profile": profile_schema, "suggest-pattern": pattern_schema}[args.kind]()
+                  "policy-profile": profile_schema, "suggest-pattern": pattern_schema,
+                  "policy-review": review_schema}[args.kind]()
         print(json.dumps(schema, indent=2, ensure_ascii=False))
         return 0
     commands = {"compare": lambda: _compare(args), "baseline": lambda: _baseline(args), "apply": lambda: _apply(args),

@@ -28,3 +28,13 @@ From [continuous-drift.md](docs/proposals/continuous-drift.md).
 ## Ideas, not started
 
 - [ ] **Connection probes** ([connection-probes.md](docs/proposals/connection-probes.md)). Check that database, LDAP and HTTP credentials stored in Vault still work.
+- [ ] **Review an OpenTofu plan's access changes** ([opentofu-plan-review.md](docs/proposals/opentofu-plan-review.md)).
+  - [x] Phase 1: `lockstep policy review --plan`, meaning only (policies and Kubernetes/JWT/AppRole roles), text/Markdown/JSON, `--fail-on`.
+  - [ ] Phase 2: on real secrets and who's affected (`--vault-addr`/`--mount`), SARIF, the Action's `tofu-plan` input, more resource types.
+  - [ ] Phase 3: the web UI, with the plan filtered in the browser before upload.
+- [ ] **Lockstep alongside OpenTofu-managed Vaults** ([opentofu-state-and-codify.md](docs/proposals/opentofu-state-and-codify.md)).
+  - [x] Part D: snippets without values in state (#184); the dev seed's userpass users on `vault_userpass_auth_backend_user` with a write-only password.
+  - [x] Phase 1: `lockstep policy diff --tofu-state`, with *unmanaged* policies.
+  - [ ] Phase 2: ownership by pattern (`LOCKSTEP_MANAGED_BY`) and **Download as OpenTofu change** in the write reviews.
+  - [ ] Phase 3: codify mounts, auth methods and engine roles with `import` blocks (zero-change plan); `config compare --tofu-state`.
+  - [ ] Phase 4: ownership from a mounted state file; system settings in drift and codify.

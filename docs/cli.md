@@ -489,6 +489,27 @@ only in Vault legacy-batch
   - `--show-equal` and `--json` work as for `policy compare`.
 - **Exit codes:** 0 the same, 1 differences, 2 couldn't compare. The token needs `list` on `sys/policies/acl` and `read` on `sys/policies/acl/*`.
 
+**Against OpenTofu state.** Where OpenTofu (or Terraform) manages the policies, `--tofu-state` takes the output of `tofu show -json` instead of a directory, and compares the `vault_policy` resources it manages with Vault:
+
+```sh
+tofu show -json > state.json
+lockstep policy diff --tofu-state state.json --vault-addr https://vault-prod --ignore default
+```
+
+```text
+different          payments-app
+                     path "app-config/data/payments/*"  [read] → [read, update]
+missing from Vault orders-app
+unmanaged          legacy-batch
+```
+
+- **in step**: Vault matches the state in meaning (`--show-equal` lists them).
+- **different**: managed, but changed in Vault outside OpenTofu.
+- **missing from Vault**: managed, but deleted outside OpenTofu.
+- **unmanaged**: in Vault, but no state manages it. `tofu plan` can't report these: they're the policies someone added by hand, or left behind. `--files-only` leaves them out.
+- Repeat `--tofu-state` for several states (one per team or workspace); a policy two states manage is refused. Policies in another namespace than `--vault-namespace` are left out and counted.
+- It reads only `vault_policy` resources: state holds every sensitive value in plain text, and everything else in it is skipped. Run `tofu show -json` on state, not a plan: a plan is refused.
+
 `lockstep policy suggest` suggests policies from a mount's layout, like the web UI's [Build & suggest](usage.md#build-and-suggest-policies), and prints them as HCL:
 
 ```sh
@@ -502,6 +523,39 @@ lockstep policy suggest --vault-addr https://vault-dev --mount app-config --patt
 - `--bundle ZIP` writes the admin bundle (HCL, `apply.sh`, README); `--terraform` or `--opentofu` add infrastructure code, `--provider '~> 4.0'` pins another provider version, `--tf-files` makes one `.tf` file per policy.
 
 `lockstep policy export FILE.hcl… --bundle ZIP` makes the same bundle from policy files you have, named after the files. It needs no Vault.
+
+### Reviewing an OpenTofu plan
+
+`lockstep policy review` reads a saved OpenTofu (or Terraform) plan and says what its changes to Vault policies and auth roles do to access. It's meant for the pull request that changes them: `tofu plan` shows the text that changes, this shows who can now do what.
+
+```sh
+tofu plan -out plan.out
+tofu show -json plan.out > plan.json
+lockstep policy review --plan plan.json
+```
+
+```text
+lockstep policy review: 3 changes in access (plan.json, OpenTofu 1.13.10)
+
+widens   vault_policy.payments_app  (payments-app)
+           path "app-config/data/payments/*"  [read] → [read, update]
+
+widens   vault_jwt_auth_backend_role.deploy  (auth/jwt/role/gh-deploy)
+           Bound claims  {repository: acme/payments} → (none)
+           ⚠ Only the audience is checked: every workload whose token has this audience can log in.
+
+format   vault_policy.readonly  (lockstep-readonly)  formatting only, same access
+
+Exit 1: access widens (--fail-on widen).
+```
+
+- **Policies** are compared by meaning, as in `policy compare`. Each change *widens* (a capability gained on a path), *narrows* (only lost), is *mixed* (both, or allowed parameters changed, or a path narrowed or removed that a broader rule still matches: Vault uses the most specific match, so that can widen access), is *format* (formatting only), or is *unknown* (its text is only known at apply, or doesn't parse). New and deleted policies are marked; one that holds `deny` rules is *mixed*, since a deny takes access away from tokens that also hold other policies.
+- **Roles** (Kubernetes, JWT/OIDC and AppRole): the fields that change, in plain words, and what they do. Fewer bindings, `*`, more policies, longer-lived tokens or no secret ID let more in; a change to a field that can't be ranked counts as *mixed*, and a field only known at apply makes the role *unknown*. The checks from the web UI's **Roles** run on the role as it will be after the plan.
+- **Across the plan:** a policy the plan deletes while a role still names it.
+- **What it reads:** only `vault_policy` and the three role resources of the `hashicorp/vault` provider. A plan holds every sensitive value in plain text, Vault secrets included: everything else in it is skipped, and nothing from it is kept.
+- `--fail-on` decides what exits 1: `widen` (the default: access that widens, is mixed or can't be judged), `finding` (warnings and errors), `change` (anything but formatting), or `never`.
+- `--format text|markdown|json` (`lockstep schema policy-review` describes the JSON); `--out FILE` writes it to a file, such as a pull request comment.
+- **Exit codes:** 0 nothing `--fail-on` counts, 1 something it counts, 2 couldn't review (not a plan, not JSON). It needs no Vault connection.
 
 ## Configuration
 

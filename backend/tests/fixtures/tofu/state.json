@@ -1,0 +1,266 @@
+{
+    "format_version": "1.0",
+    "terraform_version": "1.13.10",
+    "values": {
+        "root_module": {
+            "resources": [
+                {
+                    "address": "vault_jwt_auth_backend_role.deploy",
+                    "mode": "managed",
+                    "type": "vault_jwt_auth_backend_role",
+                    "name": "deploy",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "alias_metadata": null,
+                        "allowed_redirect_uris": null,
+                        "backend": "jwt",
+                        "bound_audiences": [
+                            "vault"
+                        ],
+                        "bound_claims": {
+                            "repository": "acme/payments"
+                        },
+                        "bound_claims_type": "string",
+                        "bound_subject": "",
+                        "claim_mappings": null,
+                        "clock_skew_leeway": 0,
+                        "disable_bound_claims_parsing": false,
+                        "expiration_leeway": 0,
+                        "groups_claim": "",
+                        "id": "auth/jwt/role/fixture-deploy",
+                        "max_age": 0,
+                        "namespace": null,
+                        "not_before_leeway": 0,
+                        "oidc_scopes": null,
+                        "role_name": "fixture-deploy",
+                        "role_type": "jwt",
+                        "token_bound_cidrs": null,
+                        "token_explicit_max_ttl": 0,
+                        "token_max_ttl": 0,
+                        "token_no_default_policy": false,
+                        "token_num_uses": 0,
+                        "token_period": 0,
+                        "token_policies": [
+                            "fixture-gone",
+                            "fixture-widen"
+                        ],
+                        "token_ttl": 0,
+                        "token_type": "default",
+                        "user_claim": "sub",
+                        "user_claim_json_pointer": false,
+                        "verbose_oidc_logging": false
+                    },
+                    "sensitive_values": {
+                        "bound_audiences": [
+                            false
+                        ],
+                        "bound_claims": {},
+                        "token_policies": [
+                            false,
+                            false
+                        ]
+                    }
+                },
+                {
+                    "address": "vault_kubernetes_auth_backend_role.app",
+                    "mode": "managed",
+                    "type": "vault_kubernetes_auth_backend_role",
+                    "name": "app",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "alias_metadata": null,
+                        "alias_name_source": "serviceaccount_uid",
+                        "audience": "vault",
+                        "backend": "kubernetes",
+                        "bound_service_account_names": [
+                            "app"
+                        ],
+                        "bound_service_account_namespace_selector": "",
+                        "bound_service_account_namespaces": [
+                            "fixture"
+                        ],
+                        "id": "auth/kubernetes/role/fixture-app",
+                        "namespace": null,
+                        "role_name": "fixture-app",
+                        "token_bound_cidrs": null,
+                        "token_explicit_max_ttl": 0,
+                        "token_max_ttl": 0,
+                        "token_no_default_policy": false,
+                        "token_num_uses": 0,
+                        "token_period": 0,
+                        "token_policies": [
+                            "fixture-narrow"
+                        ],
+                        "token_ttl": 0,
+                        "token_type": "default"
+                    },
+                    "sensitive_values": {
+                        "bound_service_account_names": [
+                            false
+                        ],
+                        "bound_service_account_namespaces": [
+                            false
+                        ],
+                        "token_policies": [
+                            false
+                        ]
+                    }
+                },
+                {
+                    "address": "vault_kv_secret_v2.other",
+                    "mode": "managed",
+                    "type": "vault_kv_secret_v2",
+                    "name": "other",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "cas": null,
+                        "custom_metadata": [
+                            {
+                                "cas_required": false,
+                                "data": {},
+                                "delete_version_after": 0,
+                                "max_versions": 0
+                            }
+                        ],
+                        "data": {},
+                        "data_json": "{\"password\":\"MARKER-SECRET-before\"}",
+                        "data_json_wo": null,
+                        "data_json_wo_version": null,
+                        "delete_all_versions": false,
+                        "disable_read": false,
+                        "id": "app-config/data/fixture-other",
+                        "metadata": {
+                            "created_time": "2026-12-08T22:29:46.830024152Z",
+                            "custom_metadata": "null",
+                            "deletion_time": "",
+                            "destroyed": "false",
+                            "version": "1"
+                        },
+                        "mount": "app-config",
+                        "name": "fixture-other",
+                        "namespace": null,
+                        "options": null,
+                        "path": "app-config/data/fixture-other"
+                    },
+                    "sensitive_values": {
+                        "custom_metadata": [
+                            {
+                                "data": {}
+                            }
+                        ],
+                        "data": true,
+                        "data_json": true,
+                        "metadata": {}
+                    }
+                },
+                {
+                    "address": "vault_policy.deny",
+                    "mode": "managed",
+                    "type": "vault_policy",
+                    "name": "deny",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "allow_overwrite": null,
+                        "id": "fixture-deny",
+                        "name": "fixture-deny",
+                        "namespace": null,
+                        "policy": "path \"app-config/data/deny/*\" { capabilities = [\"read\"] }"
+                    },
+                    "sensitive_values": {}
+                },
+                {
+                    "address": "vault_policy.gone[0]",
+                    "mode": "managed",
+                    "type": "vault_policy",
+                    "name": "gone",
+                    "index": 0,
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "allow_overwrite": null,
+                        "id": "fixture-gone",
+                        "name": "fixture-gone",
+                        "namespace": null,
+                        "policy": "path \"app-config/data/gone/*\" { capabilities = [\"read\"] }"
+                    },
+                    "sensitive_values": {}
+                },
+                {
+                    "address": "vault_policy.narrow",
+                    "mode": "managed",
+                    "type": "vault_policy",
+                    "name": "narrow",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "allow_overwrite": null,
+                        "id": "fixture-narrow",
+                        "name": "fixture-narrow",
+                        "namespace": null,
+                        "policy": "path \"app-config/data/narrow/*\" { capabilities = [\"read\", \"update\"] }"
+                    },
+                    "sensitive_values": {}
+                },
+                {
+                    "address": "vault_policy.reformat",
+                    "mode": "managed",
+                    "type": "vault_policy",
+                    "name": "reformat",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "allow_overwrite": null,
+                        "id": "fixture-reformat",
+                        "name": "fixture-reformat",
+                        "namespace": null,
+                        "policy": "path \"app-config/data/a/*\" { capabilities = [\"read\"] }\npath \"app-config/data/b/*\" { capabilities = [\"read\", \"list\"] }\n"
+                    },
+                    "sensitive_values": {}
+                },
+                {
+                    "address": "vault_policy.widen",
+                    "mode": "managed",
+                    "type": "vault_policy",
+                    "name": "widen",
+                    "provider_name": "registry.opentofu.org/hashicorp/vault",
+                    "schema_version": 0,
+                    "values": {
+                        "allow_overwrite": null,
+                        "id": "fixture-widen",
+                        "name": "fixture-widen",
+                        "namespace": null,
+                        "policy": "path \"app-config/data/widen/*\" {\n  capabilities = [\"read\"]\n}\n"
+                    },
+                    "sensitive_values": {}
+                }
+            ],
+            "child_modules": [
+                {
+                    "resources": [
+                        {
+                            "address": "module.team.vault_policy.app",
+                            "mode": "managed",
+                            "type": "vault_policy",
+                            "name": "app",
+                            "provider_name": "registry.opentofu.org/hashicorp/vault",
+                            "schema_version": 0,
+                            "values": {
+                                "allow_overwrite": null,
+                                "id": "fixture-team-app",
+                                "name": "fixture-team-app",
+                                "namespace": null,
+                                "policy": "path \"app-config/data/team/*\" { capabilities = [\"read\"] }"
+                            },
+                            "sensitive_values": {}
+                        }
+                    ],
+                    "address": "module.team"
+                }
+            ]
+        }
+    }
+}

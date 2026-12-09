@@ -7,6 +7,8 @@ compare: every policy on two Vaults, compared by meaning. Logs in with --left-* 
   Exit codes, like diff(1): 0 = the same, 1 = differences, 2 = couldn't compare.
 suggest: policies suggested from a mount's layout (or a suggestion pattern). Logs in with --vault-*.
 export: a bundle for an admin from policy files (HCL, apply.sh, optional Terraform/OpenTofu). Offline.
+review: the access changes in an OpenTofu plan (`tofu show -json plan.out`). Offline.
+  Exit codes: 0 = nothing that --fail-on counts, 1 = something it counts, 2 = couldn't review.
 """
 
 from __future__ import annotations
@@ -69,13 +71,19 @@ def add_parsers(sub) -> None:
         add_side_args(c, which, locations=False)
     add_tls_args(c)
 
-    d = psub.add_parser("diff", help="compare policy files in a directory with a Vault's policies",
-                        description="Compare the HCL or JSON policy files in a directory (as kept in Git) with the "
-                                    "live Vault's ACL policies, by meaning: a file's name without .hcl/.json is the "
-                                    "policy name. Read-only. Exit codes: 0 same, 1 differences, 2 error.")
-    d.add_argument("--dir", required=True, metavar="DIR", help="the directory of policy files (searched recursively)")
+    d = psub.add_parser("diff", help="compare policy files, or OpenTofu state, with a Vault's policies",
+                        description="Compare the HCL or JSON policy files in a directory (as kept in Git), or the "
+                                    "vault_policy resources in OpenTofu state (`tofu show -json`), with the live "
+                                    "Vault's ACL policies, by meaning: a file's name without .hcl/.json is the "
+                                    "policy name. With state, policies in Vault that no state manages are "
+                                    "'unmanaged'. Read-only. Exit codes: 0 same, 1 differences, 2 error.")
+    src = d.add_mutually_exclusive_group(required=True)
+    src.add_argument("--dir", metavar="DIR", help="the directory of policy files (searched recursively)")
+    src.add_argument("--tofu-state", action="append", metavar="FILE",
+                     help="the output of `tofu show -json` (state, not a plan); repeatable for several states")
     d.add_argument("--files-only", action="store_true",
-                   help="only compare policies that have a file; leave out the ones only in Vault")
+                   help="only compare policies that have a file (or that the state manages); "
+                        "leave out the ones only in Vault")
     d.add_argument("--ignore", action="append", default=[], metavar="NAME",
                    help="leave out policies with this name (* patterns); repeatable. root is always left out")
     d.add_argument("--profile", metavar="FILE|NAME", help="a policy profile, as for `policy compare` (files are the left side)")
@@ -88,6 +96,20 @@ def add_parsers(sub) -> None:
     d.add_argument("--json", action="store_true", help="print the full result as JSON")
     add_side_args(d, "vault", locations=False)
     add_tls_args(d)
+
+    r = psub.add_parser("review", help="the access changes in an OpenTofu plan",
+                        description="Read `tofu show -json plan.out` and say what its changes to Vault policies and "
+                                    "auth roles do to access: capabilities gained or lost per path, formatting-only "
+                                    "changes, roles that let more in, and findings. Reads only vault_policy and "
+                                    "Kubernetes, JWT/OIDC and AppRole role resources: everything else in the plan, "
+                                    "secret values included, is skipped. No Vault connection. "
+                                    "Exit codes: 0 nothing --fail-on counts, 1 something it counts, 2 error.")
+    r.add_argument("--plan", required=True, metavar="FILE", help="the output of `tofu show -json plan.out`")
+    r.add_argument("--fail-on", default="widen", choices=("widen", "finding", "change", "never"),
+                   help="what exits 1: access that widens (or can't be judged; the default), findings, any change "
+                        "in access, or nothing")
+    r.add_argument("--format", default="text", choices=("text", "markdown", "json"), help="output format")
+    r.add_argument("--out", metavar="FILE", help="write the review here instead of to standard output")
 
     s = psub.add_parser("suggest", help="suggest policies from how a mount's secrets are laid out",
                         description="Detect a layout such as <app>/<env>/... (or use --pattern) and suggest policies "
@@ -138,6 +160,8 @@ async def run(args) -> int:
         return await run_suggest_cli(args)
     if args.policy_command == "export":
         return run_export_cli(args)
+    if args.policy_command == "review":
+        return run_review_cli(args)
     if args.policy_command != "explain":
         raise CliError(f"unknown action {args.policy_command}")
     if not (args.names or args.file or args.me):
@@ -352,13 +376,50 @@ def read_policy_dir(path: str) -> tuple[dict[str, str | None], dict[str, str], l
     return texts, errors, warnings
 
 
+def read_policy_states(paths: list[str], namespace: str | None) -> tuple[dict[str, str | None], dict[str, str], list[str]]:
+    """{name: text} of the vault_policy resources in OpenTofu state files (in this namespace), errors, warnings."""
+    from .. import tofu
+    texts: dict[str, str | None] = {}
+    where: dict[str, str] = {}
+    other = 0
+    for path in paths:
+        try:
+            _, doc = tofu.load(path)
+            objects = tofu.read_state(doc)
+        except tofu.TofuError as e:
+            raise CliError(f"{path}: {e}" if path not in str(e) else str(e)) from e
+        for o in objects:
+            if o.type != "vault_policy":
+                continue
+            # a resource without a namespace is in the provider's, which is the one we compare with
+            if o.namespace and o.namespace.strip("/") != (namespace or "").strip("/"):
+                other += 1
+                continue
+            name = str(o.values.get("name") or o.address)
+            if name in where:
+                raise CliError(f"Two states manage policy {name!r}: {where[name]} and {path}.")
+            where[name] = path
+            texts[name] = o.values.get("policy")
+    warnings = []
+    if other:
+        warnings.append(f"{other} polic{'y' if other == 1 else 'ies'} in another namespace left out "
+                        f"(--vault-namespace picks the namespace).")
+    if not texts:
+        warnings.append("No vault_policy resources in " + ", ".join(paths) + ".")
+    errors = {n: "its text is only known after apply" for n, t in texts.items() if t is None}
+    return texts, errors, warnings
+
+
 async def run_diff_cli(args) -> int:
     from .connect import resolve_targets
     settings = cli_settings(args)
     profile = load_profile(args, settings) or PolicyProfile(name="command line")
     profile = profile.model_copy(update={"ignore": [*profile.ignore, *args.ignore]})
-    ftexts, ferrors, warnings = read_policy_dir(args.dir)
     t = resolve_targets(args, sides=("vault",))["vault"]
+    if args.tofu_state:
+        ftexts, ferrors, warnings = read_policy_states(args.tofu_state, t.namespace)
+    else:
+        ftexts, ferrors, warnings = read_policy_dir(args.dir)
     conn = await connect(t, settings, default_name(t.addr))
     missing: list[str] = []
     try:
@@ -375,10 +436,117 @@ async def run_diff_cli(args) -> int:
         out["pairs"] = [p for p in out["pairs"] if p.status != "right_only"]
         out["summary"]["right_only"] = 0
     out["warnings"] = warnings
-    label = {"equal": "equal", "different": "different", "left_only": "only in files",
-             "right_only": "only in Vault", "error": "error"}
+    label = ({"equal": "in step", "different": "different", "left_only": "missing from Vault",
+              "right_only": "unmanaged", "error": "error"} if args.tofu_state else
+             {"equal": "equal", "different": "different", "left_only": "only in files",
+              "right_only": "only in Vault", "error": "error"})
     rc = _report_pairs(out, args, label)
     return rc
+
+
+# --------------------------------------------------------------------------- review (OpenTofu plans)
+
+KIND_LABEL = {"widens": "widens", "narrows": "narrows", "mixed": "mixed", "formatting": "format", "unknown": "unknown"}
+FAIL_REASON = {"widen": "access widens", "finding": "findings", "change": "access changes"}
+
+
+def _val(v) -> str:
+    if v is None or v == [] or v == {}:
+        return "(none)"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k}: {_val(x)}" for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        return ", ".join(str(x) for x in v)
+    return str(v)
+
+
+def _caps(c: list[str] | None) -> str:
+    return "—" if c is None else "[" + ", ".join(c) + "]"
+
+
+def _review_items(r) -> list[tuple[str, list[str]]]:
+    """(kind, lines) per policy and role change, in plan order."""
+    out = []
+    for p in r.policies:
+        note = ("  formatting only, same access" if p.kind == "formatting" else "  new" if p.created
+                else "  deleted" if p.deleted else "  can't judge: decided at apply, or doesn't parse"
+                if p.kind == "unknown" else "")
+        lines = [f"{KIND_LABEL[p.kind]:<9}{p.address}  ({p.name}){note}"]
+        for rule in p.rules:
+            extra = "  (parameters change)" if rule.get("left_extra") != rule.get("right_extra") else ""
+            lines.append(f"{'':11}path \"{rule['path']}\"  {_caps(rule['left'])} → {_caps(rule['right'])}{extra}")
+        out.append((p.kind, lines))
+    for x in r.roles:
+        note = "  new" if "create" in x.actions and "delete" not in x.actions else (
+            "  deleted" if x.actions == ["delete"] else "")
+        lines = [f"{KIND_LABEL[x.kind]:<9}{x.address}  ({x.key}){note}"]
+        lines += [f"{'':11}{f['label']}  {_val(f['before'])} → {_val(f['after'])}" for f in x.fields]
+        lines += [f"{'':11}{'⚠' if f.level in ('error', 'warn') else '·'} {f.message}" for f in x.findings]
+        out.append((x.kind, lines))
+    return out
+
+
+def render_review_text(r, fail_on: str, source: str = "") -> str:
+    from ..policy.review import fails
+    items = _review_items(r)
+    n = sum(k != "formatting" for k, _ in items)
+    where = ", ".join(x for x in (source, f"OpenTofu {r.tool_version}" if r.tool_version else "") if x)
+    lines = [f"lockstep policy review: {n} change{'' if n == 1 else 's'} in access" + (f" ({where})" if where else ""), ""]
+    if not items:
+        lines.append("No changes to Vault policies or roles in this plan.")
+    for _, block in items:
+        lines += [*block, ""]
+    lines += [f"⚠ {f}" for f in r.findings] + ([""] if r.findings else [])
+    if fails(r, fail_on):
+        lines.append(f"Exit 1: {FAIL_REASON[fail_on]} (--fail-on {fail_on}).")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_review_markdown(r, fail_on: str, source: str = "") -> str:
+    from ..policy.review import fails
+    items = _review_items(r)
+    n = sum(k != "formatting" for k, _ in items)
+    md = ["## Vault access changes in this plan", "",
+          f"{n} change{'' if n == 1 else 's'} in access" + (f" in `{source}`" if source else "")
+          + (f", OpenTofu {r.tool_version}" if r.tool_version else "") + ".", ""]
+    if items:
+        md += ["| Change | Resource |", "|---|---|"]
+        md += [f"| {KIND_LABEL[k]} | `{block[0].split()[1]}` |" for k, block in items]
+        md.append("")
+        for _, block in items:
+            md += ["<details>", f"<summary><code>{block[0].split()[1]}</code></summary>", "", "```text", *block, "```",
+                   "", "</details>", ""]
+    md += [f"- ⚠ {f}" for f in r.findings] + ([""] if r.findings else [])
+    if fails(r, fail_on):
+        md.append(f"**Fails the check:** {FAIL_REASON[fail_on]} (`--fail-on {fail_on}`).")
+    return "\n".join(md).rstrip() + "\n"
+
+
+def run_review_cli(args) -> int:
+    from .. import tofu
+    from ..policy.review import fails, review
+    try:
+        _, doc = tofu.load(args.plan)
+        changes, meta = tofu.read_plan(doc)
+    except tofu.TofuError as e:
+        raise CliError(str(e) if args.plan in str(e) else f"{args.plan}: {e}") from e
+    r = review(changes, meta)
+    source = Path(args.plan).name
+    if args.format == "json":
+        text = json.dumps({**r.model_dump(), "fail_on": args.fail_on, "fails": fails(r, args.fail_on)},
+                          indent=2, ensure_ascii=False) + "\n"
+    elif args.format == "markdown":
+        text = render_review_markdown(r, args.fail_on, source)
+    else:
+        text = render_review_text(r, args.fail_on, source)
+    if args.out:
+        try:
+            Path(args.out).write_text(text)
+        except OSError as e:
+            raise CliError(f"can't write {args.out}: {e.strerror}") from e
+    else:
+        print(text, end="")
+    return 1 if fails(r, args.fail_on) else 0
 
 
 # --------------------------------------------------------------------------- suggest, export
