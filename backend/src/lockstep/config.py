@@ -19,6 +19,10 @@ from .rules import Profile
 ExportProtection = Literal["key", "passphrase", "age", "teams"]
 
 
+# Objects another tool manages (lockstep.managed): tool -> key patterns
+ManagedBy = dict[Literal["opentofu", "terraform"], list[str]]
+
+
 class PresetConnection(BaseModel):
     name: str
     url: str  # address the backend uses to reach Vault
@@ -38,6 +42,11 @@ class PresetConnection(BaseModel):
     export: Literal["any", "encrypted", "off"] | None = None
     # How an encrypted export from this Vault may be protected (on top of LOCKSTEP_EXPORT_PROTECTION). Empty: any way
     export_protection: list[ExportProtection] = Field(default=[], max_length=4)
+    # Objects OpenTofu or Terraform manages here, on top of LOCKSTEP_MANAGED_BY
+    managed_by: ManagedBy = {}
+    # Files listing what OpenTofu manages here: from `lockstep config managed`, or `tofu show -json` state
+    managed_state: list[str] = Field(default=[], max_length=50)
+    managed_writes: Literal["warn", "block"] | None = None  # None: LOCKSTEP_MANAGED_WRITES decides
 
 
 class ExportTeam(BaseModel):
@@ -95,6 +104,10 @@ class Settings(BaseSettings):
     # Writing ACL policies and auth roles from the Policies tab: "on", or "off" where Terraform (or
     # another source of truth) owns them. Building and exporting for an admin always works.
     policy_apply: Literal["on", "off"] = "on"
+    # Objects OpenTofu or Terraform manages, as patterns (lockstep.managed). Writing one from Lockstep
+    # gets a warning, or with "block" is refused unless it's from an access plan.
+    managed_by: ManagedBy = {}
+    managed_writes: Literal["warn", "block"] = "warn"
     # Creating userpass users and resetting their passwords: for development Vaults, off by default
     user_write: Literal["on", "off"] = "off"
     # Audit-log a secret.reveal event whenever a response carries secret values (who saw what, never values)

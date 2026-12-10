@@ -1,22 +1,28 @@
 """`lockstep config compare`: two Vaults' secrets engines and auth methods, compared.
+`lockstep config compare --tofu-state`: one Vault compared with OpenTofu state.
+`lockstep config codify`: one Vault's structure as OpenTofu that adopts it.
 
-Exit codes, like diff(1): 0 = the same, 1 = differences, 2 = couldn't compare.
+Exit codes: compare, like diff(1): 0 = the same, 1 = differences, 2 = couldn't compare.
+codify: 0 = written, 2 = couldn't.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sys
+from pathlib import Path
 
+from .. import codify, configdrift
 from ..api.connections import client_for
 from ..api.vaultconfig import run_compare
 from ..policy.compare import ConfigProfile
 from ..vault import VaultError
+from . import config_report
+from .config_report import _one_line
 from .connect import CliError, SIDES, add_side_args, add_tls_args, cli_settings, connect_both, default_name, revoke
 
 def load_profile(ref: str, settings) -> ConfigProfile:
-    from pathlib import Path
-
     import yaml
     from pydantic import ValidationError
     p = Path(ref)
@@ -36,19 +42,11 @@ def load_profile(ref: str, settings) -> ConfigProfile:
         raise CliError(f"{ref}: not a configuration profile: {e.errors()[0]['msg']}") from e
 
 
-def _one_line(v, width: int = 60) -> str:
-    """A value on one line (a password policy's rules span several), cut to `width`."""
-    if v is None:
-        return "—"
-    text = " ".join(str(v).split())
-    return text if len(text) <= width else text[:width - 1] + "…"
-
-
 LABEL = {"equal": "equal", "different": "different", "left_only": "left only", "right_only": "right only"}
 
 
 def add_parsers(sub) -> None:
-    p = sub.add_parser("config", help="compare two Vaults' configuration (secrets engines, auth methods, system settings)",
+    p = sub.add_parser("config", help="compare two Vaults' configuration, or turn one's into OpenTofu",
                        description="Vault configuration. Read-only.")
     psub = p.add_subparsers(dest="config_command", required=True, metavar="ACTION")
     c = psub.add_parser("compare", help="compare the secrets engines and auth methods of two Vaults",
@@ -65,12 +63,169 @@ def add_parsers(sub) -> None:
     c.add_argument("--include-system", action="store_true", help="also compare sys/, identity/, cubbyhole/ and token/")
     c.add_argument("--show-equal", action="store_true", help="list equal ones too")
     c.add_argument("--json", action="store_true", help="print the full result as JSON")
-    for which in SIDES:
+    d = c.add_argument_group("against OpenTofu state, instead of another Vault")
+    d.add_argument("--tofu-state", action="append", metavar="FILE",
+                   help="compare one Vault (--vault-addr) with the output of `tofu show -json` (state, not a plan): "
+                        "what differs, what's missing from Vault, and what's in Vault that no state manages; "
+                        "repeatable for several states")
+    d.add_argument("--managed-only", action="store_true", help="leave out what no state manages")
+    d.add_argument("--ignore", action="append", default=[], metavar="PATH",
+                   help="leave out this path and everything under it (* patterns): pki-dev, auth/jwt/role/ci-*; repeatable")
+    d.add_argument("--baseline", metavar="FILE",
+                   help="accept the drift in this file, the .json of an earlier run: only drift it doesn't have "
+                        "fails. Something that couldn't be read always fails")
+    d.add_argument("-o", "--output", action="append", default=[], metavar="FILE",
+                   help="also write the result here, in the format its name gives (.json, .md, .sarif, .xml for "
+                        "JUnit; anything else is text); repeatable")
+    for which in (*SIDES, "vault"):
         add_side_args(c, which, locations=False)
     add_tls_args(c)
 
+    t = psub.add_parser("codify", help="a Vault's configuration as OpenTofu that adopts it without changes",
+                        description="Write a Vault's secrets engines, auth methods, policies, auth roles, PKI roles, "
+                                    "database connections and roles, Transit keys, system settings and identity groups "
+                                    "as OpenTofu or Terraform (1.11 or newer), with import blocks: the first plan imports everything and changes "
+                                    "nothing. Read-only. Secrets are never written: each one Vault doesn't return "
+                                    "becomes a variable. Exit codes: 0 written, 2 error.")
+    t.add_argument("--out", required=True, metavar="PATH",
+                   help="a new or empty directory, a file ending in .zip, or - for a zip on standard output")
+    t.add_argument("--only", action="append", default=[], choices=codify.KINDS, help="only these; repeatable")
+    t.add_argument("--ignore", action="append", default=[], metavar="PATH",
+                   help="leave out this path and everything under it (* patterns): pki-dev, auth/jwt/role/ci-*, "
+                        "policy:test-*; repeatable")
+    add_side_args(t, "vault", locations=False)
+    add_tls_args(t)
+
+    m = psub.add_parser("managed", help="list what an OpenTofu state manages, without its values",
+                        description="Reduce `tofu show -json` state to the names of the objects it manages, for a "
+                                    "Lockstep server to know what OpenTofu owns (a preset's managed_state). The "
+                                    "state holds secrets in plain text; the list holds none. No Vault connection "
+                                    "needed. Exit codes: 0 written, 2 error.")
+    m.add_argument("--tofu-state", action="append", required=True, metavar="FILE",
+                   help="the output of `tofu show -json` (state, not a plan); repeatable")
+    m.add_argument("--out", default="-", metavar="FILE", help="write the list here, replacing it (default: standard output)")
+
+
+async def run_codify(args) -> int:
+    from .connect import connect, resolve_targets
+    out = Path(args.out).expanduser()
+    to_zip = args.out == "-" or out.suffix == ".zip"
+    if args.out == "-":
+        if sys.stdout.isatty():
+            raise CliError("--out - writes a zip: send it to a file or a pipe")
+    elif to_zip and out.exists():
+        raise CliError(f"{out} exists already")
+    elif not to_zip and out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise CliError(f"{out} isn't an empty directory")
+    settings = cli_settings(args)
+    t = resolve_targets(args, sides=("vault",))["vault"]
+    conn = await connect(t, settings, default_name(t.addr))
+    kinds = set(args.only) or None
+    try:
+        async with client_for(conn, settings) as v:
+            source = await codify.read(v, kinds)
+    except VaultError as e:
+        raise CliError(f"Vault: {e}") from e
+    except codify.CodifyError as e:
+        raise CliError(str(e)) from e
+    finally:
+        await revoke(conn, settings)
+    c = codify.codify(source, kinds, args.ignore)
+    if not c.resources:
+        raise CliError("Nothing to codify" + (": missing " + ", ".join(c.missing) if c.missing else ""))
+    fs = codify.files(c, source=conn.name, namespace=t.namespace)
+    try:
+        if args.out == "-":
+            sys.stdout.buffer.write(codify.zipped(fs))
+        elif to_zip:
+            out.write_bytes(codify.zipped(fs))
+        else:
+            out.mkdir(parents=True, exist_ok=True)
+            for name, body in fs.items():
+                (out / name).write_bytes(body.encode())
+    except OSError as e:
+        raise CliError(f"can't write {args.out}: {e.strerror or e}") from e
+    say = [f"{len(c.resources)} object{'' if len(c.resources) == 1 else 's'}. "
+           + ", ".join(f"{codify.LABELS[k]}: {n}" for k, n in c.counts.items()) + "."]
+    say += [f"Missing right: {m}" for m in c.missing]
+    if c.secrets:
+        say.append(f"{len(c.secrets)} secret{'' if len(c.secrets) == 1 else 's'} Vault doesn't return: see README.md.")
+    say.append("README.md says what's left out. Next: tofu init, then tofu plan, which should import and change nothing.")
+    print("\n".join(say), file=sys.stderr)
+    return 0
+
+
+async def run_state(args) -> int:
+    from .connect import connect, resolve_targets
+    t = resolve_targets(args, sides=("vault",))["vault"]
+    try:
+        managed, warnings = configdrift.read_states(args.tofu_state, t.namespace)
+    except configdrift.DriftError as e:
+        raise CliError(str(e)) from e
+    baseline = config_report.load_baseline(args.baseline) if args.baseline else None
+    settings = cli_settings(args)
+    conn = await connect(t, settings, default_name(t.addr))
+    try:
+        async with client_for(conn, settings) as v:
+            source = await codify.read(v, set(configdrift.KINDS))
+    except VaultError as e:
+        raise CliError(f"Vault: {e}") from e
+    except codify.CodifyError as e:
+        raise CliError(str(e).replace("codifying needs", "comparing needs")) from e
+    finally:
+        await revoke(conn, settings)
+    out = configdrift.compare(managed, source, ignore=args.ignore, managed_only=args.managed_only)
+    out.warnings += warnings
+    check = config_report.Check(out, baseline)
+    where = conn.name + (f" {t.namespace.strip('/')}" if t.namespace else "")
+    print(config_report.render(check, "json" if args.json else "text", where, show_equal=args.show_equal), end="")
+    for path in args.output:
+        try:
+            Path(path).expanduser().write_text(config_report.render(check, config_report.format_for_path(path), where,
+                                                                    show_equal=args.show_equal))
+        except OSError as e:
+            raise CliError(f"can't write {path}: {e.strerror or e}") from e
+    return 1 if check.failed else 0
+
+
+def run_managed(args) -> int:
+    from .. import ownership, tofu
+    lists = []
+    for path in args.tofu_state:
+        try:
+            lists.append(ownership.load(path))
+        except tofu.TofuError as e:
+            raise CliError(str(e) if path in str(e) else f"{path}: {e}") from e
+    if len({x.tool for x in lists if x.objects}) > 1:
+        raise CliError("Some of these states are OpenTofu's and some Terraform's: make a list for each")
+    out = ownership.ManagedList(tool=next((x.tool for x in lists if x.objects), "opentofu"),
+                                objects=sorted((o for x in lists for o in x.objects), key=lambda o: (o.namespace or "", o.key)))
+    text = out.model_dump_json(indent=1, exclude_none=True) + "\n"
+    if args.out == "-":
+        sys.stdout.write(text)
+    else:
+        try:
+            Path(args.out).expanduser().write_text(text)
+        except OSError as e:
+            raise CliError(f"can't write {args.out}: {e.strerror or e}") from e
+    print(f"{len(out.objects)} object{'' if len(out.objects) == 1 else 's'}.", file=sys.stderr)
+    return 0
+
 
 async def run(args) -> int:
+    if args.config_command == "managed":
+        return run_managed(args)
+    if args.config_command == "compare":
+        if args.tofu_state:
+            if args.profile:
+                raise CliError("--profile pairs two Vaults: it doesn't go with --tofu-state")
+            if args.include_system:
+                raise CliError("--include-system doesn't go with --tofu-state")
+            return await run_state(args)
+        if args.managed_only or args.ignore or args.baseline or args.output:
+            raise CliError("--managed-only, --ignore, --baseline and --output go with --tofu-state")
+    if args.config_command == "codify":
+        return await run_codify(args)
     from .connect import resolve_targets
     settings = cli_settings(args)
     targets = resolve_targets(args)

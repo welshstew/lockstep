@@ -485,19 +485,10 @@ async def run_review_cli(args) -> int:
     r = review(changes, meta)
     # Only when asked: $VAULT_ADDR alone (set for tofu itself) never turns the Vault part on
     if args.vault_addr or os.environ.get("LOCKSTEP_VAULT_ADDR"):
+        from ..policy.review_vault import meaning_only
         from .connect import resolve_targets
         t = resolve_targets(args, sides=("vault",))["vault"]
-        n, pns = tofu.vault_providers(doc), tofu.provider_namespace(doc)
-        note = None
-        if n > 1:
-            note = (f"this plan configures {n} Vault providers (aliases), so --vault-addr can't tell which "
-                    "resources it's for: meaning only")
-        elif pns == "?":
-            note = ("the plan's vault provider sets its namespace from an expression, so it can't be matched "
-                    "with --vault-namespace: meaning only")
-        elif pns is not None and pns != (t.namespace or "").strip("/"):
-            note = (f"the plan's vault provider uses the provider's namespace {pns}, not "
-                    f"{t.namespace or 'the root namespace'} (--vault-namespace): meaning only")
+        note = meaning_only(doc, t.namespace)
         if note:
             r.vault = VaultContext(addr=t.addr, namespace=t.namespace, product="", version=None, notes=[note])
         else:

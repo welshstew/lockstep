@@ -841,3 +841,11 @@ async def test_out_of_scope_deleted_policy_findings_are_kept(vaults):
         await add_vault_context(r, [gone, there, here], v, addr=vaults[0], namespace=None, mounts=[], max_secrets=10)
     assert any(f.startswith("auth/jwt/role/a still names p") for f in r.findings)
     assert any("won't exist" in f for f in r.findings)
+
+
+def test_a_plus_inside_a_segment_is_literal_and_cheap_to_match():
+    import time
+    t = time.monotonic()
+    assert not rv._overlaps("a/" + "+" * 40 + "/z", "a/" + "x" * 40)
+    assert rv._overlaps("a/+/z", "a/b/z") and not rv._overlaps("a/b+/z", "a/bc/z")
+    assert time.monotonic() - t < 1

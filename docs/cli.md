@@ -28,7 +28,7 @@ With [pipx](https://pipx.pypa.io/), which installs the CLI into its own virtual 
 
 ```sh
 # a release (recommended); the CLI is in v0.2.0 and later
-pipx install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.3.0#subdirectory=backend"
 
 # or the latest code on main
 pipx install "git+https://github.com/welshstew/lockstep#subdirectory=backend"
@@ -39,7 +39,7 @@ lockstep --version
 [uv](https://docs.astral.sh/uv/) works the same way:
 
 ```sh
-uv tool install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
+uv tool install "git+https://github.com/welshstew/lockstep@v1.3.0#subdirectory=backend"
 ```
 
 To move to another release, run the same command with the new tag and `--force` (`pipx install --force ...`, `uv tool install --force ...`). To remove the CLI, run `pipx uninstall lockstep` or `uv tool uninstall lockstep`.
@@ -48,7 +48,7 @@ If you'd rather use a plain virtual environment:
 
 ```sh
 python3 -m venv ~/.venvs/lockstep
-~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
+~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.3.0#subdirectory=backend"
 ~/.venvs/lockstep/bin/lockstep --help
 ```
 
@@ -62,7 +62,7 @@ Every release image (`ghcr.io/welshstew/lockstep`, v0.2.0 and later, for amd64 a
 docker run --rm -it --entrypoint lockstep \
   -e VAULT_ADDR -e VAULT_TOKEN \
   -v "$PWD:/work" -w /work \
-  ghcr.io/welshstew/lockstep:1.2.0 \
+  ghcr.io/welshstew/lockstep:1.3.0 \
   compare --mount app-config -o report.yaml
 ```
 
@@ -80,7 +80,7 @@ A shell alias makes the image feel like an installed command:
 
 ```sh
 alias lockstep='docker run --rm -it --entrypoint lockstep -e VAULT_ADDR -e VAULT_TOKEN -e VAULT_NAMESPACE \
-  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.2.0'
+  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.3.0'
 ```
 
 ## Logging in
@@ -652,6 +652,64 @@ rewrites:                         # on the left side's values, before comparing
   - {find: staging.example.com, replace: prod.example.com}
 ignore: ["sandbox-*"]             # paths to leave out
 ```
+
+### Against OpenTofu state
+
+`lockstep config compare --tofu-state` compares one Vault with OpenTofu (or Terraform) state. It finds what someone changed outside OpenTofu and, unlike `tofu plan`, what's in Vault that no state manages:
+
+```sh
+tofu show -json > state.json
+lockstep config compare --tofu-state state.json --vault-addr https://vault-prod
+```
+
+```text
+different           auth method auth/jwt  vault_jwt_auth_backend.ci
+                      default_role: deploy → admin
+missing from Vault  PKI role pki/roles/web  module.web.vault_pki_secret_backend_role.this
+unmanaged           secrets engine kv-test
+
+46 compared, state → Vault: 43 in step, 1 different, 1 missing from Vault, 1 unmanaged.
+```
+
+It compares secrets engine mounts, auth methods (with JWT/OIDC and Kubernetes configuration), Kubernetes, JWT/OIDC and AppRole roles, PKI roles, database connections and dynamic roles, Transit keys, and system settings: password policies, quotas, audit devices and identity groups. For policies, use [`policy diff --tofu-state`](#policies).
+
+- **`--tofu-state FILE`** is repeatable: something any of the states manages isn't *unmanaged*. Don't refresh it first: `tofu apply -refresh-only` copies Vault's changes into the state, which hides them.
+- **`--managed-only`** leaves out what's unmanaged, and **`--ignore PATH`** (repeatable, `*` patterns) leaves out a path and everything under it.
+- **`-o FILE`** (repeatable) also writes the result in the format its name gives: `.sarif` for code scanning, `.xml` for a CI's test tab (JUnit), `.md` for a pull request comment, `.json`, or text. SARIF, JUnit and Markdown name the fields that differ, never their values.
+- **`--baseline FILE`** accepts drift you already know about: the `.json` of an earlier run (`-o drift.json`). Only drift it doesn't have fails, and something accepted that then drifts differently is new again. It holds the values that differ.
+- **Not compared** means it's managed, but by a resource whose settings Lockstep doesn't compare, such as `vault_ldap_auth_backend`.
+- **Secrets:** state JSON holds them in plain text. Lockstep only reads the fields it compares, and hides a connection URL that holds a password.
+- Read-only. The token needs the same rights as `config codify`. What it can't read is an *error*, not *missing*.
+- **Groups:** who's in an external group isn't compared, as signing in decides it. Nor are members or policies the resource leaves to others (`external_policies` and the like).
+
+**Exit codes:** 0 in step, 1 anything different, missing, unmanaged or unreadable (with `--baseline`, anything new), 2 couldn't compare.
+
+### What OpenTofu manages
+
+```sh
+tofu show -json | lockstep config managed --tofu-state /dev/stdin --out prod.json
+```
+
+lists the objects an OpenTofu (or Terraform) state manages, without their values, for a Lockstep server to [know which ones OpenTofu owns](configuration.md#a-list-from-opentofu-state). It needs no connection to Vault. `--tofu-state` is repeatable; exit codes: 0 written, 2 error.
+
+### A Vault's configuration as OpenTofu
+
+`lockstep config codify` writes one Vault's structure as OpenTofu (or Terraform), with an `import` block for every object, so a Vault set up by hand can be brought under OpenTofu. The first plan imports everything and changes nothing.
+
+```sh
+lockstep config codify --vault-addr https://vault-dev --out vault-dev
+cd vault-dev && tofu init && tofu plan     # 50 to import, 0 to add, 0 to change, 0 to destroy
+```
+
+It covers secrets engine mounts, auth methods (with JWT/OIDC and Kubernetes configuration), policies, Kubernetes, JWT/OIDC and AppRole roles, PKI roles, database connections (PostgreSQL, MySQL, SQL Server, MongoDB) and dynamic roles, Transit keys, and system settings: password policies, rate-limit and lease-count quotas, audit devices, and identity groups with their aliases. The `README.md` it writes lists what's left out and how to check the plan. Read-only: nothing is written to Vault.
+
+- **`--out`** is a new or empty directory, a file ending in `.zip`, or `-` for a zip on standard output. Nothing is overwritten.
+- **`--only KIND`** (repeatable): `mounts`, `auth`, `policies`, `roles`, `pki`, `database`, `transit` or `system`.
+- **`--ignore PATH`** (repeatable) leaves out a path and everything under it: `pki-dev`, `auth/jwt/role/ci-*`, `policy:test-*`.
+- **Secrets** are never written. A database password, an OIDC client secret or a Kubernetes reviewer token, which Vault doesn't return, becomes a pair of variables for the provider's write-only arguments: until you set them, Vault keeps the secret it has, and OpenTofu never keeps it in state. A database connection with its password inside the URL is left out.
+- **Needs** OpenTofu or Terraform 1.11 or newer. The token needs `read` on `sys/mounts` and `sys/auth`, and `list` and `read` on what it codifies (audit devices also need `sudo` on `sys/audit`). It says which rights were missing.
+
+**Exit codes:** 0 written, 2 error.
 
 ## Reports and sync plans
 

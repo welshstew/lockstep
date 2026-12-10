@@ -46,6 +46,8 @@ expect_fail "does not match pattern" -f "$CHART/ci/minimal-values.yaml" --set 'v
 expect_fail "additional properties" -f "$CHART/ci/minimal-values.yaml" --set typo=1
 expect_fail "not both" -f "$CHART/ci/minimal-values.yaml" --set vaultTls.caBundle.configMap=a --set vaultTls.caBundle.secret=b
 
+expect_fail "needs managedState.configMap" -f "$CHART/ci/minimal-values.yaml" --set 'vaults[0].managedState[0]=x.json'
+expect_fail "not both" -f "$CHART/ci/minimal-values.yaml" --set managedState.configMap=a --set managedState.secret=b
 expect_fail "driftCheck.left needs addr and mount" -f "$CHART/ci/minimal-values.yaml" --set driftCheck.enabled=true
 expect_fail "driftCheck.right: set role" -f "$CHART/ci/minimal-values.yaml" --set driftCheck.enabled=true \
   --set driftCheck.left.addr=https://a --set driftCheck.left.mount=m --set driftCheck.left.role=r \

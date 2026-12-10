@@ -47,6 +47,23 @@ def _heredoc(text: str) -> str:
     return text.replace("${", "$${").replace("%{", "%%{").rstrip("\n")
 
 
+def policy_block(p: BundlePolicy, tf_name: str) -> str:
+    end = "EOT"
+    while any(line.strip() == end for line in p.text.splitlines()):
+        end += "_"  # the text mustn't end its own heredoc
+    return f'''resource "vault_policy" "{tf_name}" {{
+  name   = "{p.name}"
+  policy = <<-{end}
+{_heredoc(p.text)}
+  {end}
+}}
+'''
+
+
+def import_block(to: str, id_: str) -> str:
+    return f'import {{\n  to = {to}\n  id = "{id_}"\n}}\n'
+
+
 ROLES_SH = r'''
 # Auth roles, after the policies they use. Each is written whole (vault write replaces the role).
 for f in roles/*/*.json; do
@@ -139,13 +156,7 @@ terraform {{
 # Configure the provider as you usually do, e.g. with VAULT_ADDR and VAULT_TOKEN in the environment:
 provider "vault" {{}}
 ''')
-            blocks = {p.name: f'''resource "vault_policy" "{_tf_name(p.name)}" {{
-  name   = "{p.name}"
-  policy = <<-EOT
-{_heredoc(p.text)}
-  EOT
-}}
-''' for p in policies}
+            blocks = {p.name: policy_block(p, _tf_name(p.name)) for p in policies}
             if roles:
                 put(f"{d}/roles.tf", "\n".join(terraform_block(r, _tf_name(f"{r.mount}_{r.name}")) for r in roles))
             if terraform.layout == "single" and policies:
@@ -157,9 +168,9 @@ provider "vault" {{}}
             adopt_roles = [r for r in roles if existing_roles and (r.mount.strip("/"), r.name) in existing_roles]
             if terraform.imports and (adopt or adopt_roles):
                 put(f"{d}/imports.tf", "# These exist in Vault already: adopt them into state on the next apply.\n\n"
-                    + "\n".join(f'import {{\n  to = vault_policy.{_tf_name(a)}\n  id = "{a}"\n}}\n' for a in adopt)
-                    + "\n".join(f'import {{\n  to = {TF_RESOURCE[r.kind]}.{_tf_name(f"{r.mount}_{r.name}")}\n'
-                                 f'  id = "auth/{r.mount.strip("/")}/role/{r.name}"\n}}\n' for r in adopt_roles))
+                    + "\n".join(import_block(f"vault_policy.{_tf_name(a)}", a) for a in adopt)
+                    + "\n".join(import_block(f"{TF_RESOURCE[r.kind]}.{_tf_name(f'{r.mount}_{r.name}')}",
+                                             f"auth/{r.mount.strip('/')}/role/{r.name}") for r in adopt_roles))
             cmd = "tofu" if d == "opentofu" else "terraform"
             tf_note = (f"\n## {'OpenTofu' if d == 'opentofu' else 'Terraform'}\n\n`{d}/` manages the same policies with the "
                        f"`hashicorp/vault` provider, pinned to `{terraform.provider}`. Run `{cmd} init`, `{cmd} plan` and "

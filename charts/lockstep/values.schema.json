@@ -151,6 +151,20 @@
             "type": "string",
             "enum": ["any", "encrypted", "off"]
           },
+          "managedBy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "opentofu": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "terraform": {"type": "array", "items": {"type": "string", "minLength": 1}}
+            }
+          },
+          "managedState": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+            "maxItems": 50
+          },
+          "managedWrites": {"type": "string", "enum": ["warn", "block"]},
           "exportProtection": {"type": "array", "items": {"type": "string", "enum": ["key", "passphrase", "age", "teams"]}, "uniqueItems": true},
           "writePaths": {
             "type": "array",
@@ -191,6 +205,23 @@
     "readOnly": {
       "type": "boolean"
     },
+    "managedBy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "opentofu": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "terraform": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "managedState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": {"type": "string"},
+        "secret": {"type": "string"}
+      }
+    },
+    "managedWrites": {"type": "string", "enum": ["warn", "block"]},
     "policyApply": {
       "type": "string",
       "enum": ["on", "off"]

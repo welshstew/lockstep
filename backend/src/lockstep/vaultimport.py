@@ -153,16 +153,26 @@ def _upgrading(e: VaultError) -> bool:
     return e.status == 400 and "upgrading" in e.message.lower()
 
 
-async def create_mount(v: VaultClient, mount: str, section: vx.MountSection, namespace: str | None,
-                       pause: float = 0.5, tries: int = 40, actor: dict | None = None) -> None:
+async def create_mount(v: VaultClient, mount: str, section: vx.MountSection, who: dict,
+                       pause: float = 0.5, tries: int = 40) -> None:
     """A KV v2 mount with the section's description and KV settings (never KV v1). On real
     storage a new KV v2 mount answers 400 "Upgrading from non-versioned to versioned data" for a
-    moment, so this waits for it (reading or setting its config) before returning."""
-    await v.request("POST", f"sys/mounts/{mount}", json={"type": "kv", "description": section.description,
-                                                         "options": {"version": "2"}})
-    audit.info(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": "mount.create",
-                           "outcome": "created", "mount": mount, "namespace": namespace, "type": "kv",
-                           "version": "2", **({"actor": actor} if actor else {})}, sort_keys=True))
+    moment, so this waits for it (reading or setting its config) before returning. Created or
+    not, the attempt is audit-logged. `who`: actor, vault, url and namespace."""
+    def log(outcome: str, message: str = "") -> None:
+        audit.info(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": "mount.create",
+                               "outcome": outcome, "actor": who.get("actor"), "vault": who.get("vault"),
+                               "url": who.get("url"), "namespace": who.get("namespace"), "mount": mount,
+                               "type": "kv", "version": "2", **({"message": message} if message else {})},
+                              sort_keys=True))
+
+    try:
+        await v.request("POST", f"sys/mounts/{mount}", json={"type": "kv", "description": section.description,
+                                                             "options": {"version": "2"}})
+    except VaultError as e:
+        log("denied" if e.denied else "error", e.message)
+        raise
+    log("created")
     conf = section.settings.model_dump(exclude_none=True) if section.settings else {}
     for i in range(tries):
         try:

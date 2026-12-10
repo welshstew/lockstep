@@ -8,7 +8,7 @@ Vault error is raised for the caller to report.
 from __future__ import annotations
 
 from ..api.roles import scan_grants
-from ..tofu import TofuChange
+from ..tofu import TofuChange, provider_namespace, vault_providers
 from ..vault import TreeResult, VaultClient, VaultError
 from .acl import behaviour_for
 from .explain import COLUMNS, explain
@@ -25,6 +25,21 @@ COVERAGE = ("who's affected covers Kubernetes, JWT/OIDC and AppRole roles and id
 def _same(ns: str | None, connection: str | None) -> bool:
     """A resource without a namespace uses the provider's, which is the connection's."""
     return not ns or (ns.strip("/") == (connection or "").strip("/"))
+
+
+def meaning_only(doc: dict, namespace: str | None) -> str | None:
+    """Why a plan can't be matched to one Vault connection (a note for the review), or None."""
+    n, pns = vault_providers(doc), provider_namespace(doc)
+    if n > 1:
+        return (f"this plan configures {n} Vault providers (aliases), so there's no telling which resources are for "
+                "this Vault: meaning only")
+    if pns == "?":
+        return ("the plan's vault provider sets its namespace from an expression, so it can't be matched with the "
+                "connection's namespace: meaning only")
+    if pns is not None and pns != (namespace or "").strip("/"):
+        return (f"the plan's vault provider uses the provider's namespace {pns}, not "
+                f"{namespace or 'the root namespace'} (the connection's): meaning only")
+    return None
 
 
 async def add_vault_context(r: Review, changes: list[TofuChange], v: VaultClient, *, addr: str,

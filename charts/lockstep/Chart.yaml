@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 1.2.0
-appVersion: "1.2.0"
+version: 1.3.0
+appVersion: "1.3.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,18 +17,20 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:1.2.0
+      image: ghcr.io/welshstew/lockstep:1.3.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
     - kind: added
-      description: "Vault exports: many KV mounts (optionally across namespaces) in one encrypted file, with labels and mount settings, from the CLI or the Export & import tab"
+      description: "Objects OpenTofu manages: managedBy patterns, or managedState lists from OpenTofu state, mark or block writes that the next apply would revert"
     - kind: added
-      description: "Vault import: preview by mount, map mounts and namespaces, create missing KV v2 mounts; never creates namespaces or writes KV v1"
-    - kind: security
-      description: "Writes to paths with an empty, . or .. segment are refused, so they can't get around a preset's write rules"
-    - kind: security
-      description: "Base images rebuilt on the latest Red Hat Hardened Images (glibc fix)"
+      description: "Download a Vault's configuration as OpenTofu or Terraform, with import blocks: the first plan imports everything and changes nothing"
+    - kind: added
+      description: "CLI: lockstep config compare --tofu-state finds configuration drift from OpenTofu state, with SARIF, JUnit and Markdown reports and a baseline"
+    - kind: added
+      description: "Review an OpenTofu plan's access changes in the web UI"
+    - kind: added
+      description: "Undo plans after importing a Vault export"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

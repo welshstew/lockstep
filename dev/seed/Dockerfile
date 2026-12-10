@@ -41,7 +41,7 @@ FROM ${PY_RUNTIME}
 COPY --from=build /opt/venv /opt/venv
 COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=build /opt/tofu/providers /opt/tofu/providers
-COPY seed.py seed_k8s.py /seed/
+COPY seed.py seed_k8s.py codify_check.py /seed/
 COPY tofu /seed/tofu
 COPY --from=keystores /ks/app.jks /ks/app.jceks /ks/trust.jks /seed/fixtures/
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 TF_CLI_CONFIG_FILE=/seed/tofu/tofurc TF_IN_AUTOMATION=1

@@ -1,8 +1,9 @@
 import type { MatrixResult, NamespacesResponse, UndoApplyResult, UndoCheck, UndoPlan,
   ProfileSuggestions, Rewrite,
   AuthUserMount, AuthUsersCompare, AuthUsersList,
-  AnalyzeOptions, AnalyzeResult, DriftBaseline, ApiChange, PasswordSearch, ExportDoc, ExportResult, SectionPreview, SectionResult, VaultExportDoc, VaultExportResult, VaultImportRequest, ImportPreview, ImportRules, AppConfig, ApplyResult, ChangePlan, CompareResult, Connection, AccessChanges, AccessCompareResult, ConfigCompare, MfaChallenge, MfaConstraint, AccessItem, AccessPlanInfo, PlanApprovals, AuthMount, BrowseDiff, BrowseEdit, BrowseEditResult, BrowseList, BrowseSecret, DestroyOut, ExpiryResult, ExplainResult, PolicyBuildRule, PolicyCompareResult, PolicyProfile, RoleDraft, RoleFinding, RoleKind, RolePair, RolesList, RoleTemplate, SuggestResult, TerraformOptions, KeyHistory, Locator, Mount, MountsResponse, PlanApplyResult, PlanCheck, Profile, ProfileRules, SecretValues, SyncPlan,
+  AnalyzeOptions, AnalyzeResult, DriftBaseline, ApiChange, PasswordSearch, ExportDoc, ExportResult, SectionPreview, SectionResult, VaultExportDoc, VaultExportResult, VaultImportRequest, ImportPreview, ImportRules, AppConfig, ApplyResult, ChangePlan, CompareResult, Connection, AccessChanges, AccessCompareResult, CodifyResult, ConfigCompare, MfaChallenge, MfaConstraint, AccessItem, AccessPlanInfo, PlanApprovals, AuthMount, BrowseDiff, BrowseEdit, BrowseEditResult, BrowseList, BrowseSecret, DestroyOut, ExpiryResult, ExplainResult, PolicyBuildRule, PlanReviewResult, PolicyCompareResult, PolicyProfile, RoleDraft, RoleFinding, RoleKind, RolePair, RolesList, RoleTemplate, SuggestResult, TerraformOptions, KeyHistory, Locator, Mount, MountsResponse, PlanApplyResult, PlanCheck, Profile, ProfileRules, SecretValues, SyncPlan,
 } from "./types";
+import type { PlanFields } from "./tofuPlan";
 
 /** A comparison side: a Vault location, or an opened export file (read-only). */
 export type SideRef = { conn_id: string; mount: string; prefix: string } | { export: ExportDoc; name: string; prefix: string };
@@ -282,6 +283,7 @@ export const api = {
   accessPreview: (body: AccessChanges) => call<AccessItem[]>("POST", "/api/access/preview", body),
   accessApply: (body: AccessChanges, expected: Record<string, string | null>) =>
     call<AccessItem[]>("POST", "/api/access/apply", { ...body, expected, confirm: true }),
+  accessAsOpenTofu: (body: AccessChanges) => call<{ text: string }>("POST", "/api/access/opentofu", body),
   accessPlanCreate: (body: AccessChanges, audience: string[] = []) =>
     call<Record<string, unknown> & { id: string }>("POST", "/api/access/plans", { ...body, audience }),
   accessPlanCheck: (connIds: string[], plan: Record<string, unknown>) =>
@@ -294,6 +296,8 @@ export const api = {
     call<ConfigCompare>("POST", "/api/config/compare", { left, right, ...(profile ? { profile } : {}) }),
   configCopy: (body: { conn_id: string; source: "mount" | "auth" | "engine"; path: string; to_path?: string }) =>
     call<{ tunes?: AccessChanges["tunes"]; engine_objects?: AccessChanges["engine_objects"]; notes: string[] }>("POST", "/api/config/copy", body),
+  configCodify: (connId: string, kinds: string[], ignore: string[]) =>
+    call<CodifyResult>("POST", "/api/config/codify", { conn_id: connId, kinds, ignore }),
   configProfiles: () => call<PolicyProfile[]>("GET", "/api/config/profiles"),
   authUserMounts: (connId: string) => call<AuthUserMount[]>("GET", `/api/authusers/mounts?${q({ conn_id: connId })}`),
   authUsers: (connId: string, mount: string) => call<AuthUsersList>("GET", `/api/authusers?${q({ conn_id: connId, mount })}`),
@@ -360,8 +364,11 @@ export const api = {
   policyProfiles: () => call<PolicyProfile[]>("GET", "/api/policies/profiles"),
   comparePolicies: (left: string, right: string, profile: PolicyProfile | null) =>
     call<PolicyCompareResult>("POST", "/api/policies/compare", { left, right, ...(profile ? { profile } : {}) }),
-  compareAccess: (left: { conn_id: string; mount: string; prefix: string; name: string },
-                  right: { conn_id: string; mount: string; prefix: string; name: string }) =>
+  planFields: () => call<PlanFields>("GET", "/api/policies/review/fields"),
+  reviewPlan: (plan: Record<string, unknown>, connId?: string) =>
+    call<PlanReviewResult>("POST", "/api/policies/review", { plan, ...(connId ? { conn_id: connId } : {}) }),
+  compareAccess: (left: { conn_id: string; mount: string; prefix: string; name: string; text?: string },
+                  right: { conn_id: string; mount: string; prefix: string; name: string; text?: string }) =>
     call<AccessCompareResult>("POST", "/api/policies/compare-access", { left, right }),
   destroy: (side: VaultSide, secrets: { path: string; expected_version: number | null }[]) =>
     call<DestroyOut>("POST", "/api/destroy", { side, secrets, confirm: true }),
@@ -370,7 +377,7 @@ export const api = {
     call<SyncPlan>("POST", "/api/plans", { left, right, changes, note, profile, rewrites, audience }),
   planApprove: (plan: SyncPlan, left_conn_id: string, right_conn_id: string, values: Record<string, Record<string, string>> = {}) =>
     call<{ plan: SyncPlan }>("POST", "/api/plans/approve", { plan, left_conn_id, right_conn_id, values }),
-  undoCreate: (writes: { conn_id: string; mount: string; path: string; action: "write" | "delete"; old_version: number | null; new_version: number | null }[],
+  undoCreate: (writes: { conn_id: string; namespace?: string; mount: string; path: string; action: "write" | "delete"; old_version: number | null; new_version: number | null }[],
                undoes?: string) => call<UndoPlan>("POST", "/api/undo", { writes, ...(undoes ? { undoes } : {}) }),
   undoCheck: (plan: UndoPlan, conn_ids: string[]) => call<UndoCheck>("POST", "/api/undo/check", { plan, conn_ids }),
   undoApprove: (plan: UndoPlan, conn_ids: string[]) => call<UndoPlan>("POST", "/api/undo/approve", { plan, conn_ids }),

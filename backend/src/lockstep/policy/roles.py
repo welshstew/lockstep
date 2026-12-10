@@ -288,7 +288,8 @@ def _hcl(v: Any, indent: int = 2) -> str:
     if isinstance(v, dict):
         pad = " " * (indent + 2)
         return "{\n" + "".join(f"{pad}{json.dumps(k)} = {_hcl(x, indent + 2)}\n" for k, x in v.items()) + " " * indent + "}"
-    return json.dumps(v)
+    # OpenTofu interpolates ${...} and %{...} inside strings: escape them
+    return json.dumps(v).replace("${", "$${").replace("%{", "%%{")
 
 
 def terraform_block(spec: RoleSpec, tf_name: str) -> str:

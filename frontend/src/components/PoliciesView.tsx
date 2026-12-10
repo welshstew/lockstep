@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { ExplainResult, PolicyCell, PolicyColumn, PolicyFinding } from "../types";
 import type { ScanTarget } from "./ExpiryView";
 import { PolicyBuild } from "./PolicyBuild";
+import { PlanReview } from "./PlanReview";
 import { PolicyRoles } from "./PolicyRoles";
 import { type CompareSides, PolicyCompare } from "./PolicyCompare";
 import { AccessApply } from "./AccessApply";
@@ -39,9 +40,9 @@ function Mark({ cell }: { cell: PolicyCell }) {
 
 /** The Policies tab: explain policies on a mount, or compare policies across the two Vaults. */
 export function PoliciesView({ targets, sides, canApply = false, userWrite = false }: { targets: ScanTarget[]; sides: CompareSides; canApply?: boolean; userWrite?: boolean }) {
-  type Mode = "explain" | "build" | "roles" | "compare";
+  type Mode = "explain" | "build" | "roles" | "compare" | "review";
   const [mode, setModeState] = useState<Mode>(() => {
-    try { const v = localStorage.getItem(MODE_KEY); return v === "compare" || v === "build" || v === "roles" ? v : "explain"; } catch { return "explain"; }
+    try { const v = localStorage.getItem(MODE_KEY); return v === "compare" || v === "build" || v === "roles" || v === "review" ? v : "explain"; } catch { return "explain"; }
   });
   const setMode = (m: Mode) => {
     setModeState(m);
@@ -63,6 +64,7 @@ export function PoliciesView({ targets, sides, canApply = false, userWrite = fal
         <button type="button" role="tab" aria-selected={mode === "build"} aria-pressed={mode === "build"} onClick={() => setMode("build")}>Build &amp; suggest</button>
         <button type="button" role="tab" aria-selected={mode === "roles"} aria-pressed={mode === "roles"} onClick={() => setMode("roles")}>Roles</button>
         <button type="button" role="tab" aria-selected={mode === "compare"} aria-pressed={mode === "compare"} onClick={() => setMode("compare")}>Compare across Vaults</button>
+        <button type="button" role="tab" aria-selected={mode === "review"} aria-pressed={mode === "review"} onClick={() => setMode("review")}>Review an OpenTofu plan</button>
       </div>
       <label className="btn ghost small open-plan" title="Check and apply a saved access plan (policy and role changes someone prepared)">
         Open an access plan…
@@ -73,6 +75,7 @@ export function PoliciesView({ targets, sides, canApply = false, userWrite = fal
       {plan && <AccessApply plan={plan} connIds={connIds} canApply={canApply} onClose={() => setPlan(null)} />}
       {mode === "explain" ? <ExplainPolicies targets={targets} /> : mode === "build" ? <PolicyBuild targets={targets} canApply={canApply} />
         : mode === "roles" ? <PolicyRoles targets={targets} sides={sides} canApply={canApply} userWrite={userWrite} />
+        : mode === "review" ? <PlanReview sides={sides} />
         : <PolicyCompare sides={sides} targets={targets} canApply={canApply} />}
     </section>
   );

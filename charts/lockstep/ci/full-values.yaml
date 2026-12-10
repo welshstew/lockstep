@@ -4,7 +4,7 @@ image:
 publicUrl: https://lockstep.example.com
 replicaCount: 3
 vaults:
-  - {name: Production, url: https://vault.prod.example.com, browserUrl: https://vault.prod.example.com, approvals: 2, approverPolicies: [prod-approver], exportProtection: [teams]}
+  - {name: Production, url: https://vault.prod.example.com, browserUrl: https://vault.prod.example.com, approvals: 2, approverPolicies: [prod-approver], exportProtection: [teams], managedBy: {terraform: ["policy:**"]}, managedState: [prod.json], managedWrites: block}
   - {name: Staging, url: https://vault.staging.example.com, namespace: team-a}
 allowCustomConnections: true
 exportProtection: [age, passphrase]
@@ -83,6 +83,10 @@ driftCheck:
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
       ports: [{port: 9091, protocol: TCP}]
 exportMode: encrypted
+managedBy:
+  opentofu: ["policy:payments-*", "auth/kubernetes/role/*"]
+managedWrites: warn
+managedState: {configMap: lockstep-managed}
 exportRecipients:
   - name: Platform
     recipients: ["age18aruncj56khn9jaw30aj3v4ugfusg6tk4yjfckdnf3fk2dkkwfsq5knfvw"]

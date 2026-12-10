@@ -259,7 +259,6 @@ function PairRow({ pair: p, open, onToggle, sides, targets, canApply, rewrites, 
   const [access, setAccess] = useState<AccessCompareResult | null>(null);
   const [accessBusy, setAccessBusy] = useState(false);
   const [accessError, setAccessError] = useState<string | null>(null);
-  const [allRows, setAllRows] = useState(false);
   const lt = targets.find((t) => t.side === "left");
   const rt = targets.find((t) => t.side === "right");
   const tone = p.status === "equal" ? "equal" : p.status === "different" ? "different" : p.status === "error" ? "error" : p.status;
@@ -279,7 +278,6 @@ function PairRow({ pair: p, open, onToggle, sides, targets, canApply, rewrites, 
     }
   }
 
-  const accessRows = access ? access.rows.filter((r) => allRows || r.differs) : [];
   return (
     <div className="secret policy-pair">
       <div className="secret-head-row">
@@ -341,37 +339,44 @@ function PairRow({ pair: p, open, onToggle, sides, targets, canApply, rewrites, 
                          onClose={(done) => { setCopying(null); if (done) onCopied(); }} />
           )}
           {accessError && <div className="notice error">{accessError}</div>}
-          {access && (
-            <div className="access-compare">
-              <div className="field-row">
-                <span className="subtle">{access.rows.filter((r) => r.differs).length} of {access.rows.length} secrets differ</span>
-                <label className="inline-check"><input type="checkbox" checked={allRows} onChange={(e) => setAllRows(e.target.checked)} /> Show all</label>
-              </div>
-              <div className="table-wrap">
-                <table className="policy-table access">
-                  <thead>
-                    <tr><th>Secret</th>{access.columns.map((c) => <th key={c.id}>{c.label}</th>)}</tr>
-                  </thead>
-                  <tbody>
-                    {accessRows.map((r) => (
-                      <tr key={r.path}>
-                        <td className="mono">{r.path}</td>
-                        {access.columns.map((c) => {
-                          const a = r.left?.[c.id], b = r.right?.[c.id];
-                          const m = (x?: { ok: boolean; deny: boolean }) => (x === undefined ? "–" : x.ok ? "✓" : x.deny ? "✗" : "·");
-                          return <td key={c.id} className={`pcell${a?.ok !== b?.ok ? " differs" : ""}`}>
-                            <span className="l">{m(a)}</span> <span className="subtle">/</span> <span className="r">{m(b)}</span></td>;
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="subtle legend">left / right: ✓ allowed, · not allowed, ✗ denied, – no such secret on that side.</div>
-            </div>
-          )}
+          {access && <AccessGrid access={access} legend="left / right" missing=" on that side" />}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Two policies' access, secret by secret: the secrets where it differs, or all of them. */
+export function AccessGrid({ access, legend, missing = "" }: { access: AccessCompareResult; legend: string; missing?: string }) {
+  const [allRows, setAllRows] = useState(false);
+  const accessRows = access.rows.filter((r) => allRows || r.differs);
+  return (
+    <div className="access-compare">
+      <div className="field-row">
+        <span className="subtle">{access.rows.filter((r) => r.differs).length} of {access.rows.length} secrets differ</span>
+        <label className="inline-check"><input type="checkbox" checked={allRows} onChange={(e) => setAllRows(e.target.checked)} /> Show all</label>
+      </div>
+      <div className="table-wrap">
+        <table className="policy-table access">
+          <thead>
+            <tr><th>Secret</th>{access.columns.map((c) => <th key={c.id}>{c.label}</th>)}</tr>
+          </thead>
+          <tbody>
+            {accessRows.map((r) => (
+              <tr key={r.path}>
+                <td className="mono">{r.path}</td>
+                {access.columns.map((c) => {
+                  const a = r.left?.[c.id], b = r.right?.[c.id];
+                  const m = (x?: { ok: boolean; deny: boolean }) => (x === undefined ? "–" : x.ok ? "✓" : x.deny ? "✗" : "·");
+                  return <td key={c.id} className={`pcell${a?.ok !== b?.ok ? " differs" : ""}`}>
+                    <span className="l">{m(a)}</span> <span className="subtle">/</span> <span className="r">{m(b)}</span></td>;
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="subtle legend">{legend}: ✓ allowed, · not allowed, ✗ denied{missing && `, – no such secret${missing}`}.</div>
     </div>
   );
 }

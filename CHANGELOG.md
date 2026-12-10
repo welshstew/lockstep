@@ -5,6 +5,28 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-10
+
+Lockstep now works alongside OpenTofu and Terraform. It can write an existing Vault's configuration as OpenTofu code that adopts it without changing anything, find what's drifted from OpenTofu state (including what no state manages), and know which objects OpenTofu owns, so it warns before writing what the next apply would revert, or refuses to. Reviewing an OpenTofu plan's access changes is now in the web UI too.
+
+**Upgrading from 1.2:** nothing to change. `undo.apply` and `mount.create` audit lines gain fields.
+
+### Added
+- **What OpenTofu manages, from its state:** a preset's `managed_state` (chart `vaults[].managedState`) names files listing exactly what OpenTofu owns in that Vault, made by the new `lockstep config managed`. They hold no values and are read again when they change.
+- **Configuration drift against OpenTofu state:** `lockstep config compare --tofu-state` says what differs from the state, what's missing from Vault, and what's in Vault that no state manages. It writes SARIF, JUnit, Markdown and JSON reports with `-o`, and `--baseline` accepts the drift of an earlier run. See [Against OpenTofu state](docs/cli.md#against-opentofu-state).
+- **Download a Vault as OpenTofu:** **Configuration → Download as OpenTofu** and `lockstep config codify` write a Vault's secrets engines, auth methods, policies, auth roles, PKI roles, database connections and roles, Transit keys, password policies, quotas, audit devices and identity groups as OpenTofu or Terraform (1.11+), with `import` blocks: the first plan imports everything and changes nothing. Secrets are never written.
+- **Objects OpenTofu manages:** `LOCKSTEP_MANAGED_BY` (chart `managedBy`, or per preset) names the policies, roles, mounts and other objects that OpenTofu or Terraform owns. Write reviews mark them and warn that the next apply reverts the change, or refuse with `LOCKSTEP_MANAGED_WRITES=block`, and offer **Download as OpenTofu change**. See [Objects OpenTofu manages](docs/configuration.md#objects-opentofu-manages).
+- **Undo plans for Vault imports:** **Make an undo plan** after importing a Vault export, covering every mount and namespace it wrote to. Undo plans now hold up to 10,000 secrets (it was 500).
+- **Review an OpenTofu plan in the web UI:** **Policies → Review an OpenTofu plan** shows what a plan's changes to policies, auth roles, groups and auth methods do to access, as `lockstep policy review` does. With a sign-in it also shows which secrets gain or lose access, one by one, and who holds each policy. A plan holds secrets in plain text, so the browser sends only the allow-listed resources and fields, and never the rest. See [Review an OpenTofu plan](docs/usage.md#review-an-opentofu-plan).
+
+### Changed
+- **Admin bundles:** a role value holding `${` or `%{` is escaped in the generated Terraform and OpenTofu, and a policy with a line reading `EOT` no longer breaks its file.
+- **Audit:** `mount.create` names the Vault and who did it (the CLI's too), and is logged when creating the mount fails. `undo.apply` lines gain `target.namespace`.
+
+### Fixed
+- **Open an access plan…** on the Policies tab was hidden behind the connection panels.
+- **`lockstep policy review`:** a `+` that isn't a whole path segment is matched literally, as Vault does, when deciding whether a narrowed path is still covered by a broader rule.
+
 ## [1.2.0] - 2026-12-10
 
 Lockstep now moves a Vault's KV secrets wholesale. A **Vault export** puts many KV mounts, optionally across child namespaces, in one encrypted file, with each secret's custom metadata and each mount's settings. Importing it previews mount by mount, maps mounts and namespaces, and can create missing KV v2 mounts: from the command line or the Export & import tab. It's for seeding a new cluster, migrating between Vault and OpenBao (including from a Vault without namespaces into a namespace), or rebuilding a dev Vault; for disaster recovery, Raft snapshots remain the tool.

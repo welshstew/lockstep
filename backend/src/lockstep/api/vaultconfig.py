@@ -7,6 +7,7 @@ when Vault returns them: each is reported as "not compared" with its name only.
 
   GET  /api/config/overview?conn_id=   version, edition, seal, HA, replication and (Enterprise) licence
   POST /api/config/compare             mounts and auth methods of two Vaults, field by field
+  POST /api/config/codify              one Vault's structure as OpenTofu (a zip), see ..codify
   GET  /api/config/profiles            shared configuration profiles (LOCKSTEP_CONFIG_PROFILES)
 
 A configuration profile pairs mounts whose paths differ between the Vaults (kv-dev ↔ kv-prod,
@@ -17,13 +18,15 @@ description or a role's allowed domains), and leaves out paths that don't matter
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 from datetime import datetime, timezone
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .. import codify
 from ..config import Settings, get_settings
 from ..policy.compare import ConfigProfile, _regex
 from ..policy.roles import map_name, rewrite
@@ -671,6 +674,37 @@ async def compare(body: CompareRequest, session: Sess, settings: Conf):
             return await run_compare(lv, rv, body.profile)
         except VaultError as e:
             raise vault_http_error(e) from e
+
+
+class CodifyRequest(BaseModel):
+    conn_id: str
+    kinds: list[Literal["mounts", "auth", "policies", "roles", "pki", "database", "transit", "system"]] | None = None  # None: all
+    ignore: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=list, max_length=100)
+
+
+class CodifyOut(BaseModel):
+    zip: str | None  # base64; None when there was nothing to write
+    counts: dict[str, int]
+    left_out: list[dict[str, str]]
+    missing: list[str]
+    secrets: int
+
+
+@router.post("/codify", response_model=CodifyOut)
+async def codify_vault(body: CodifyRequest, session: Sess, settings: Conf):
+    conn = get_connection(session, body.conn_id)
+    kinds = set(body.kinds) if body.kinds else None
+    async with client_for(conn, settings) as v:
+        try:
+            source = await codify.read(v, kinds)
+        except VaultError as e:
+            raise vault_http_error(e) from e
+        except codify.CodifyError as e:
+            raise HTTPException(400, detail={"message": str(e)}) from e
+    c = codify.codify(source, kinds, body.ignore)
+    files = codify.files(c, source=conn.name, namespace=conn.namespace) if c.resources else None
+    return CodifyOut(zip=base64.b64encode(codify.zipped(files)).decode() if files else None, counts=c.counts,
+                     left_out=c.left_out, missing=c.missing, secrets=len(c.secrets))
 
 
 @router.get("/profiles", response_model=list[ConfigProfile])

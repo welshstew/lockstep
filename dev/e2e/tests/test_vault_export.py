@@ -1,8 +1,10 @@
 """Vault exports through the UI: many mounts exported in one encrypted file, then imported into
 the other Vault mount by mount, one renamed and both created."""
 
+import json
 import re
 import uuid
+from pathlib import Path
 
 from playwright.sync_api import expect
 
@@ -56,6 +58,12 @@ def test_vault_export_and_import_with_new_mounts(page, vault_a, vault_b, tmp_pat
         prev.locator("label.confirm input").check()
         prev.get_by_role("button", name="Import").click()
         expect(imp.locator(".import-preview[role=status]")).to_contain_text("2 mounts created, 2 secrets written")
+        with page.expect_download() as dl:
+            imp.get_by_role("button", name="Make an undo plan").click()
+        plan = json.loads(Path(dl.value.path()).read_text())
+        assert {(e["vault"]["mount"], e["path"], e["action"]) for e in plan["entries"]} == {
+            (one, "app", "delete"), (renamed, "db/creds", "delete")}
+        expect(imp.get_by_text("created mounts stay")).to_be_visible()
         assert vault_b.get(one, "app") == {"k": "from-one"}
         assert vault_b.get(renamed, "db/creds") == {"user": "app", "password": "vx-marker"}
         assert vault_b.c.get(f"{renamed}/config").json()["data"]["max_versions"] == 4

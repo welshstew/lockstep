@@ -83,6 +83,12 @@ spec:
               value: {{ .Values.readOnly | quote }}
             - name: LOCKSTEP_POLICY_APPLY
               value: {{ .Values.policyApply | quote }}
+            {{- with .Values.managedBy }}
+            - name: LOCKSTEP_MANAGED_BY
+              value: {{ toJson . | quote }}
+            {{- end }}
+            - name: LOCKSTEP_MANAGED_WRITES
+              value: {{ .Values.managedWrites | quote }}
             - name: LOCKSTEP_USER_WRITE
               value: {{ .Values.userWrite | quote }}
             - name: LOCKSTEP_API_DOCS
@@ -180,6 +186,11 @@ spec:
               mountPath: /etc/lockstep/ca
               readOnly: true
             {{- end }}
+            {{- if or .Values.managedState.configMap .Values.managedState.secret }}
+            - name: managed-state
+              mountPath: /etc/lockstep/managed
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
@@ -189,6 +200,15 @@ spec:
           configMap: {name: {{ .configMap }}}
         {{- else if .secret }}
         - name: vault-ca
+          secret: {secretName: {{ .secret }}}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.managedState }}
+        {{- if .configMap }}
+        - name: managed-state
+          configMap: {name: {{ .configMap }}}
+        {{- else if .secret }}
+        - name: managed-state
           secret: {secretName: {{ .secret }}}
         {{- end }}
         {{- end }}

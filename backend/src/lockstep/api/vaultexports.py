@@ -343,10 +343,11 @@ async def vault_import_apply(body: VaultImportApplyRequest, session: Sess, setti
                     writepolicy.log_refusal(conn_in(ns), mount, "write", "mount.create", why)
                 continue
             prep = await asyncio.to_thread(ex.prepare, section.export, body.rules)
+            who = {"actor": _actor(conn), "vault": conn.name, "url": conn.url, "namespace": conn_in(ns).namespace}
             if t.state == "new":
                 async with client(ns) as v:
                     try:
-                        await vi.create_mount(v, mount, section, conn_in(ns).namespace, actor=_actor(conn))
+                        await vi.create_mount(v, mount, section, who)
                     except vi.MountSettingsError as e:
                         res.created, res.error = True, f"Created {mount}, but its settings weren't set: {e}"
                         continue
@@ -373,8 +374,7 @@ async def vault_import_apply(body: VaultImportApplyRequest, session: Sess, setti
                     written = [r.path for r in res.result.results if r.status == "applied" and r.action != "delete"]
                 with_labels = {s.path for s in prep.doc.secrets if s.custom_metadata}
                 todo = [p for p in labels + written if p in with_labels]
-                failed = await vi.write_labels(ctx.rv, mount, prep, todo, who={
-                    "actor": _actor(conn), "vault": conn.name, "url": conn.url, "namespace": conn_in(ns).namespace})
+                failed = await vi.write_labels(ctx.rv, mount, prep, todo, who=who)
                 res.labels_failed = [p for p, _ in failed]
                 res.labels_restored = len(todo) - len(failed)
         except ImportScopeError as e:

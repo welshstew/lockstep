@@ -1,6 +1,6 @@
 # Proposal: reviewing the access changes in an OpenTofu plan
 
-**Status:** phases 1 and 2 done (`lockstep policy review --plan`, `--vault-addr`, SARIF, the Action's `tofu-plan`), phase 3 to do; from phase 2, `--vault-for` and looking up userpass users, LDAP groups, token roles and entities in Vault as holders are left for later · **Written:** 2026-12-08 · **Owner:** unassigned
+**Status:** phases 1 to 3 done (`lockstep policy review --plan`, `--vault-addr`, SARIF, the Action's `tofu-plan`; the web UI's **Review an OpenTofu plan**); from phase 2, `--vault-for` and looking up userpass users, LDAP groups, token roles and entities in Vault as holders are left for later · **Written:** 2026-12-08 · **Owner:** unassigned
 
 Teams that manage Vault with OpenTofu (or Terraform) change policies and auth roles through pull requests. The reviewer sees `tofu plan`: a text diff of a policy's HCL, and a list of role fields that change. That answers "what text changes". It doesn't answer the question that matters: **who can now do what, on which secrets?** A whitespace change and a real widening look much the same, and nothing says which secrets a new `update` reaches, or which workloads hold the policy.
 
@@ -115,7 +115,7 @@ A plan doesn't say where Vault is when the provider takes its address from the e
 
 - **The plan file is sensitive.** It holds the values of every sensitive attribute in plain text, Vault secrets included. Lockstep never stores it, logs it, sends it anywhere, or echoes any field it didn't ask for. It reads `type` and `provider_name` first and only parses the allow-listed types. Fields whose names look secret are dropped through the same `sensitive()` check the Configuration tab uses, as a second guard.
 - **Read-only.** With a Vault connection, the review reads policies, roles, mounts and secret names (with `list`), never secret values. A token with the existing read-only policy is enough.
-- **The web UI comes later, and differently** (phase 3). Uploading a plan to the server would send every secret in it there. The browser would pick out the allow-listed resources itself and upload only those, so other values never leave the reviewer's machine.
+- **The web UI works differently** (phase 3). Uploading a plan to the server would send every secret in it there. The browser picks out the allow-listed resources itself (the list comes from the server) and uploads only those, so other values never leave the reviewer's machine.
 
 ---
 

@@ -12,7 +12,7 @@ See docs/proposals/opentofu-plan-review.md and docs/proposals/opentofu-state-and
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -178,28 +178,40 @@ def _kind(doc: dict, where: str = "the file") -> Literal["plan", "state"]:
     raise TofuError(f"{where} doesn't look like `tofu show -json` output of a plan or of state")
 
 
-def read_state(doc: dict) -> list[TofuObject]:
-    """The policies and roles a state manages (modules included)."""
+def state_resources(doc: dict) -> Iterator[tuple[str, str, dict]]:
+    """(address, type, values) of every resource of the vault provider in a state, modules included.
+    The values hold secrets in plain text: take only the fields needed, by name."""
+    return ((str(r.get("address", "?")), str(r.get("type", "")), r["values"]) for r in _vault_resources(doc))
+
+
+def state_tool(doc: dict) -> Literal["opentofu", "terraform"]:
+    """Which tool wrote a state: each has its own provider registry."""
+    return "terraform" if any("registry.terraform.io/" in r["provider_name"] for r in _vault_resources(doc)) else "opentofu"
+
+
+def _vault_resources(doc: dict) -> Iterator[dict]:
     if _kind(doc) != "state":
         raise TofuError("this is a plan, not state: for state, run `tofu show -json` without a plan file")
-    out: list[TofuObject] = []
 
-    def walk(module: Any) -> None:
+    def walk(module: Any) -> Iterator[dict]:
         if not isinstance(module, dict):
             raise TofuError(_SHAPE)
         for r in module.get("resources") or []:
             if not isinstance(r, dict):
                 raise TofuError(_SHAPE)
-            if r.get("mode") != "managed" or not _known(r.get("type", ""), r.get("provider_name")):
-                continue
-            obj = _object(r.get("address", "?"), r["type"], r.get("values"))
-            if obj:
-                out.append(obj)
+            if (r.get("mode") == "managed" and str(r.get("provider_name") or "").endswith(PROVIDER_SUFFIX)
+                    and isinstance(r.get("values"), dict)):
+                yield r
         for child in module.get("child_modules") or []:
-            walk(child)
+            yield from walk(child)
 
-    walk(doc["values"].get("root_module") or {})
-    return out
+    yield from walk(doc["values"].get("root_module") or {})
+
+
+def read_state(doc: dict) -> list[TofuObject]:
+    """The policies and roles a state manages (modules included)."""
+    found = (_object(address, type_, raw) for address, type_, raw in state_resources(doc) if type_ in TYPES)
+    return [o for o in found if o]
 
 
 def read_plan(doc: dict) -> tuple[list[TofuChange], dict[str, str]]:

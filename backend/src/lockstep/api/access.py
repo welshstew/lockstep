@@ -6,6 +6,8 @@ Lockstep (policy builder phase 5; tuning and engine roles come from Configuratio
   POST /api/access/apply     do it. Each item is re-read first and skipped as a conflict if it
                              changed since the preview (Vault has no check-and-set for policies
                              or roles). Policies are written before roles, deletes last.
+  POST /api/access/opentofu      the changes to objects OpenTofu manages, as OpenTofu to put in a
+                                 pull request instead (nothing is written)
   POST /api/access/plans         save the changes as a signed access plan (no secrets in it), for
                                  someone with the rights to check and apply
   POST /api/access/plans/check   verify a plan, find the connection to its Vault, preview it
@@ -30,10 +32,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from ..config import Settings, get_settings
-from ..policy.bundle import NAME, BundlePolicy
+from ..policy.bundle import NAME, BundlePolicy, _tf_name, import_block, policy_block
 from ..policy.explain import lint as lint_policy
 from ..policy.hcl import PolicyParseError, parse_policy
-from ..policy.roles import FIELDS, RoleSpec, lint as lint_role, normalise
+from ..policy.roles import FIELDS, TF_RESOURCE, RoleSpec, lint as lint_role, normalise, terraform_block
 from ..session import Connection, SessionData, load_session
 from ..vault import VaultClient, VaultError, _q
 from .connections import client_for, get_connection, vault_http_error
@@ -42,7 +44,7 @@ from .guard import require_writable
 from .. import approvals, plansign
 from ..approvals import Approval, ApprovalsOut
 from ..plansign import Issuer
-from .. import writepolicy
+from .. import managed, writepolicy
 
 router = APIRouter(prefix="/api/access", tags=["access"])
 audit = logging.getLogger("lockstep.audit")
@@ -110,6 +112,7 @@ class Item(BaseModel):
     status: Literal["ready", "noop", "denied", "invalid", "conflict", "applied", "error"] = "ready"
     problems: list[str] = []
     warnings: list[str] = []
+    managed_by: str | None = None  # "OpenTofu" or "Terraform": what manages it (lockstep.managed)
 
 
 def _hash(text: str | None) -> str | None:
@@ -402,15 +405,31 @@ def item_path(it: Item) -> str:
     return rest  # engine: <mount>/<kind>/<name>
 
 
+def object_keys(it: Item) -> list[str]:
+    """What an item's object is called in LOCKSTEP_MANAGED_BY: its key, and the path it's written to."""
+    kind, _, rest = it.id.partition(":")
+    key = {"policy": it.id, "group": f"identity/group/{rest}"}.get(kind)
+    if kind == "tune":
+        which, _, path = rest.partition(":")
+        key = f"{'sys/auth' if which == 'auth' else 'sys/mounts'}/{path}"
+    path = item_path(it)
+    return [key, path] if key else [path]
+
+
 def mark_refused(items: list[Item], conn: Connection, settings: Settings, log: bool = False,
                  via_plan: bool = False) -> None:
     """Items the preset's write policy forbids become invalid, with the reason. On a Vault that
     changes only through approved plans, direct writes become "denied" (so the preview can still be
-    saved as an access plan); `via_plan` writes are fine."""
+    saved as an access plan); `via_plan` writes are fine. The same goes for objects OpenTofu manages,
+    where the server or preset blocks writes to them; elsewhere they get a warning."""
+    unknown = managed.unknown(settings, conn)
     plan_only = None if via_plan else writepolicy.needs_plan(settings, conn, "access")
     for it in items:
         if it.status in ("ready", "denied") and it.action not in ("same", "absent"):
             path = item_path(it)
+            own = managed.owner(settings, conn, object_keys(it))
+            if own:
+                it.managed_by = own.name
             if why := writepolicy.refusal(settings, conn, path):
                 it.status = "invalid"
                 it.problems.append(why)
@@ -422,6 +441,27 @@ def mark_refused(items: list[Item], conn: Connection, settings: Settings, log: b
                     it.problems.append(plan_only)
                 if log:
                     writepolicy.log_refusal(conn, path, "write", "access.apply", plan_only)
+            elif own and own.block and not via_plan:
+                it.status = "denied"
+                why = (f"Managed by {_owner(own)}: change it there. This Lockstep server only writes it from an "
+                       "access plan.")
+                it.problems.append(why)
+                if log:
+                    writepolicy.log_refusal(conn, path, "write", "access.apply", why)
+            elif own:
+                it.warnings.append(f"Managed by {_owner(own)}: its next apply "
+                                   + ("puts it back." if it.action == "delete" else "reverts this."))
+            elif unknown and unknown[1] and not via_plan:
+                it.status = "denied"
+                it.problems.append(unknown[0])
+                if log:
+                    writepolicy.log_refusal(conn, path, "write", "access.apply", unknown[0])
+            elif unknown:
+                it.warnings.append(unknown[0])
+
+
+def _owner(own: managed.Owner) -> str:
+    return own.name + (f" ({own.where})" if own.where else "")
 
 
 @router.post("/preview", response_model=list[Item])
@@ -508,7 +548,54 @@ def _audit(conn: Connection, it: Item, plan_id: str | None = None) -> None:
         "target": {"vault": conn.name, "url": conn.url, "name": it.name, "previous_hash": it.hash},
         "message": "; ".join(it.problems),
         **({"plan_id": plan_id} if plan_id else {}),
+        **({"managed_by": it.managed_by} if it.managed_by else {}),
     }, sort_keys=True))
+
+
+@router.post("/opentofu")
+async def as_opentofu(body: AccessChanges, session: Sess, settings: Conf):
+    """The changes to objects that OpenTofu or Terraform manages here, as code to change them there."""
+    conn = get_connection(session, body.conn_id)
+    async with client_for(conn, settings) as v:
+        try:
+            items = await plan(v, body)
+        except VaultError as e:
+            raise vault_http_error(e) from e
+    mark_refused(items, conn, settings)
+    items = [i for i in items if i.managed_by]
+    if not items:
+        raise HTTPException(400, detail={"message": "Nothing in these changes is managed by OpenTofu or Terraform."})
+    where = conn.name + (f", namespace {conn.namespace}" if conn.namespace else "")
+    return {"text": tofu_change(items, body, where)}
+
+
+def tofu_change(items: list[Item], body: Changes, where: str) -> str:
+    """One .tf file: a resource for each policy and role, an import block for those that exist, and
+    a comment for what has to be changed by hand."""
+    policies = {f"policy:{p.name}": p for p in body.policies}
+    roles = {f"role:{r.mount.strip('/')}/{r.name}": r for r in body.roles}
+    out = [f"# Changes made in Lockstep for {' '.join(where.split())}, as OpenTofu or Terraform.\n#\n"
+           "# If your code already has one of these resources, change that one and leave out the copy here\n"
+           "# and its import block. An import block adopts what already exists in Vault into state.\n"]
+    for it in items:
+        path = item_path(it)
+        if it.action == "delete":
+            out.append(f"# {path} is deleted: remove its resource from your code.\n")
+            continue
+        if p := policies.get(it.id):
+            address, block = f"vault_policy.{_tf_name(p.name)}", policy_block(p, _tf_name(p.name))
+        elif r := roles.get(it.id):
+            n = _tf_name(f"{r.mount.strip('/')}_{r.name}")
+            address, block = f"{TF_RESOURCE[r.kind]}.{n}", terraform_block(r, n)
+        else:
+            out.append(f"# {path}: change its resource by hand:\n" + "".join(f"#   {x}\n" for x in it.diff.splitlines()))
+            continue
+        if it.action == "change":
+            block += "\n" + import_block(address, p.name if p else path)
+        elif unread := [x for x in it.problems if x.startswith("Can't read")]:
+            block = f"# {' '.join(unread[0].split())}, so there's no import block in case it exists.\n" + block
+        out.append(block)
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- saved access plans

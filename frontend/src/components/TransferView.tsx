@@ -6,7 +6,7 @@ import type {
 } from "../types";
 import { FileLoader, FileSummary, VaultFileSummary } from "./FileLoader";
 import { formatValue } from "./ValueCell";
-import { downloadUndoPlan } from "../plans";
+import { downloadUndo, downloadUndoPlan, vaultUndoWrites } from "../plans";
 
 type VaultSide = { conn_id: string; mount: string; prefix: string };
 export interface SideOption {
@@ -578,7 +578,7 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
         <VaultPreview sections={vpreview.sections} reveal={reveal} deleteMissing={deleteMissing} targetLabel={vpreview.label}
                       confirmed={confirmed} onConfirm={setConfirmed} busy={busy} onImport={runVaultImport} />
       )}
-      {vfile && vapplied && <VaultApplied sections={vapplied} />}
+      {vfile && vapplied && <VaultApplied sections={vapplied} onError={setError} />}
       {!vfile && preview && !applied && (
         <div className="import-preview">
           <div className="notice info">
@@ -689,7 +689,9 @@ function VaultPreview({ sections, reveal, deleteMissing, targetLabel, confirmed,
   );
 }
 
-function VaultApplied({ sections }: { sections: SectionResult[] }) {
+function VaultApplied({ sections, onError }: { sections: SectionResult[]; onError: (message: string | null) => void }) {
+  const [undoFile, setUndoFile] = useState<string | null>(null);
+  const undo = vaultUndoWrites(sections);
   const results = sections.flatMap((x) => x.result?.results ?? []);
   const deleted = results.filter((r) => r.action === "delete" && r.status === "applied").length;
   const written = results.filter((r) => r.status === "applied").length - deleted;
@@ -721,6 +723,15 @@ function VaultApplied({ sections }: { sections: SectionResult[] }) {
         </div>
         );
       })}
+      {undo.length > 0 && (
+        <div className="row">
+          <button type="button" className="btn ghost" disabled={Boolean(undoFile)}
+                  title="A signed file that puts back the secrets this import wrote and deleted, for you or someone else to apply in Sync plans"
+                  onClick={async () => { onError(null); try { setUndoFile(await downloadUndo(undo)); } catch (e) { onError((e as Error).message); } }}>
+            {undoFile ? `Undo plan saved as ${undoFile}` : "Make an undo plan"}</button>
+          {(created > 0 || labels > 0) && <span className="subtle">Secrets only: {[created && "created mounts stay", labels && "custom metadata isn’t put back"].filter(Boolean).join(", and ")}.</span>}
+        </div>
+      )}
     </div>
   );
 }

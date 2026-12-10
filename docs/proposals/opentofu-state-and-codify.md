@@ -1,6 +1,6 @@
 # Proposal: Lockstep alongside OpenTofu-managed Vaults (state drift, codify, ownership)
 
-**Status:** phase 1 done (`policy diff --tofu-state`, the seed's userpass users) and part D done; phases 2–4 to do · **Written:** 2026-12-08 · **Owner:** unassigned
+**Status:** phases 1 (`policy diff --tofu-state`, the seed's userpass users), 2 (`LOCKSTEP_MANAGED_BY`) and 3 (codify and `config compare --tofu-state`), part D, and phase 4 (ownership from state, system settings), done · **Written:** 2026-12-08 · **Owner:** unassigned
 
 Many teams manage Vault's configuration with OpenTofu or Terraform: policies, auth methods and roles, secrets engines and their roles. Lockstep already produces OpenTofu for policies and roles (the admin bundle in `policy/bundle.py`), and `lockstep policy diff --dir` compares policy files in Git with a live Vault. What Lockstep can't do yet is **read** OpenTofu, or produce it for anything beyond policies and roles. This proposal covers four connected pieces:
 
@@ -70,7 +70,9 @@ Each object gets one of:
 
 *Unmanaged* is what `tofu plan` can never show: the click-ops policy, the test role left behind, the auth method someone enabled by hand. Built-in objects (`root`, `default`, `sys/`, `token/`, `cubbyhole/`, `identity/`) are left out, and `--ignore` takes names and patterns. Several states (one per team or workspace) can be given at once, so an object managed in any of them isn't *Unmanaged*.
 
-It reuses the drift tooling as it is: report formats (SARIF, JUnit, Markdown), baselines and expiring waivers for accepted drift, exit codes, the chart's CronJob and Pushgateway gauges. `lockstep policy diff --dir` stays, for teams that keep plain policy files rather than OpenTofu.
+**Built** for policies and what codify covers. `config compare` writes SARIF, JUnit, Markdown and JSON and takes a baseline; `policy diff` doesn't yet, and waivers and the chart's CronJob aren't wired up.
+
+The plan was to reuse the drift tooling as it is: report formats (SARIF, JUnit, Markdown), baselines and expiring waivers for accepted drift, exit codes, the chart's CronJob and Pushgateway gauges. `lockstep policy diff --dir` stays, for teams that keep plain policy files rather than OpenTofu.
 
 **Why not just `tofu plan -refresh-only`?** It needs the backend and provider credentials with write rights in most setups, it reports attribute noise (key order, defaults, formatting) as drift, and it has nothing to say about unmanaged objects. Lockstep needs only a read-only Vault token and the state JSON.
 
@@ -82,7 +84,7 @@ Today `LOCKSTEP_POLICY_APPLY=off` turns off every policy and role write where Op
 
 - **Where the list comes from,** in two steps:
   1. **Patterns** (first, no state needed): `LOCKSTEP_MANAGED_BY` (chart value `managedBy`), such as `{"opentofu": ["policy:payments-*", "auth/kubernetes/role/*", "sys/mounts/pki*"]}`, per preset or for all.
-  2. **State** (later): a `tofu show -json` file the pipeline publishes after each apply, mounted into the pod (a ConfigMap, or a file synced from object storage), read with the allow list of section 2. Lockstep notices when the file changes.
+  2. **State** (built, as `managed_state`, with `lockstep config managed` to reduce it to names first): a `tofu show -json` file the pipeline publishes after each apply, mounted into the pod (a ConfigMap, or a file synced from object storage), read with the allow list of section 2. Lockstep notices when the file changes.
 - **What happens on a managed object:**
   - the write review marks it *managed by OpenTofu: the next apply reverts this*;
   - the preset decides: `warn` (write anyway, after the warning), or `block` (no direct write);
@@ -94,6 +96,8 @@ Today `LOCKSTEP_POLICY_APPLY=off` turns off every policy and role write where Op
 ---
 
 ## 5. C: codify a Vault's configuration
+
+**Built** as `lockstep config codify` and **Configuration → Download as OpenTofu**, for the types in phase 3. Settled while building it: one file per kind; OpenTofu or Terraform 1.11 or newer, with no older mode; and secret variables default to null, which is what keeps the first plan empty. Left out because the provider can't import them exactly, or because they could carry a secret: database connections with an inline password or a plugin other than PostgreSQL, MySQL, SQL Server and MongoDB, imported Transit keys, and JWT methods with `jwks_pairs` or provider credentials.
 
 The Configuration tab already reads, normalises and drops defaults for secrets engines (type, tuning, options), auth methods and their configuration, engine roles and keys, and system settings, with secret fields set aside. **Download as OpenTofu…** would turn one side, or a selection, into OpenTofu, extending today's bundle:
 

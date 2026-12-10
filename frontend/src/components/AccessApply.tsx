@@ -67,6 +67,22 @@ export function AccessApply({ changes, label, onClose, plan, connIds = [], canAp
   const phrase = deletes.length === 1 ? `delete ${deletes[0].name}` : `delete ${deletes.length} items`;
   const rows = applied ?? items ?? [];
 
+  // Changes to what OpenTofu manages, as code to change there instead
+  const managedBy = rows.find((i) => i.managed_by)?.managed_by;
+  async function downloadChange() {
+    setError(null);
+    try {
+      const body = changes ?? { ...(plan!.changes as object), conn_id: target! };
+      const { text } = await api.accessAsOpenTofu(body);
+      const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = "lockstep-change.tf"; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   async function apply() {
     setBusy(true);
     setError(null);
@@ -106,6 +122,7 @@ export function AccessApply({ changes, label, onClose, plan, connIds = [], canAp
               <div className="plan-head">
                 <span className="mono">{i.kind === "policy" ? `policy ${i.name}` : i.kind === "group" ? `group ${i.name}: policies` : i.kind === "tune" ? `${i.name} tuning` : i.kind === "engine" ? i.name : `auth/${i.name.replace(/\/([^/]+)$/, "/role/$1")}`}</span>
                 <span className="plan-head-end">
+                  {i.managed_by && <span className="badge unknown">managed by {i.managed_by}</span>}
                   <span className={`badge ${ACTION[i.action][1]}`}>{ACTION[i.action][0]}</span>
                   <span className={`badge ${i.status === "ready" || i.status === "applied" ? "equal" : i.status === "noop" ? "unknown" : "error"}`}>{STATUS[i.status]}</span>
                 </span>
@@ -133,6 +150,10 @@ export function AccessApply({ changes, label, onClose, plan, connIds = [], canAp
                 Write {ready.length} change{ready.length === 1 ? "" : "s"} to <strong>{where}</strong></label>
             ))}
             <span className="spacer" />
+            {managedBy && (changes || target) && (
+              <button type="button" className="btn ghost" disabled={busy} onClick={downloadChange}
+                      title="These changes as resources and import blocks, to put in a pull request">Download as {managedBy} change</button>
+            )}
             {!plan && changes && items && !saved && <AudienceField value={audience} onChange={setAudience} />}
             {!plan && changes && items && (
               <button type="button" className="btn ghost" title="A signed file with these changes (no secrets), for someone with the rights to check and apply"

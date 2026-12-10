@@ -6,7 +6,10 @@ import json
 import logging
 import secrets
 
+import httpx
 import pytest
+from conftest import has_namespaces_b
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from lockstep import vaultexport as vx
 from lockstep.config import Settings, get_settings
@@ -276,3 +279,107 @@ async def test_an_unreachable_vault_fails_the_export():
     with pytest.raises(VaultError):
         await vx.stream_vault(client_for, include=[], exclude=[], namespaces=False, rules=None, write=write,
                               max_secrets=10, tool="t", vault="V", url=None, namespace=None, identity="i")
+
+
+# --------------------------------------------------------------------------- undo and the mount audit
+
+
+def undo_writes(sections: list[dict]) -> list[dict]:
+    """What the UI sends to make an undo plan (frontend/src/plans.ts vaultUndoWrites)."""
+    return [{"conn_id": r["target_conn_id"], "namespace": s["target_namespace"], "mount": r["target_mount"],
+             "path": r["target_path"], "action": r["action"], "old_version": r["old_version"],
+             "new_version": r["new_version"]}
+            for s in sections for r in (s["result"] or {"results": []})["results"] if r["status"] == "applied"]
+
+
+def test_undo_a_vault_import(client, opened):
+    """An existing mount's secret gets its old version back; a created mount is emptied, not disabled."""
+    m = opened
+    m.b.raw("POST", f"sys/mounts/{m.two}", {"type": "kv", "options": {"version": "2"}})
+    m.b.put("app", {"pw": "before"})
+    r = client.post("/api/vault-import/apply", json=body(m, create_mounts=True, expected=[{"app": 1}, {}], confirm=True))
+    sections = r.json()["sections"]
+    assert [s["created"] for s in sections] == [False, True], r.text
+    plan = client.post("/api/undo", json={"writes": undo_writes(sections)})
+    assert plan.status_code == 200, plan.text
+    out = client.post("/api/undo/apply", json={"plan": plan.json(), "conn_ids": [m.cb], "confirm": True}).json()
+    assert out["outcome"] == "applied", out
+    assert m.b.raw("GET", f"{m.two}/data/app")["data"]["data"] == {"pw": "before"}
+    assert m.b.raw("GET", f"{m.one}/metadata/old")["data"]["versions"]["1"]["deletion_time"]
+    assert f"{m.one}/" in m.b.raw("GET", "sys/mounts")["data"]
+
+
+@pytest.mark.skipif(not has_namespaces_b(), reason="Vault B has no namespaces (run make test-openbao)")
+def test_undo_in_a_child_namespace_stays_there(client, vaults, audit_lines):
+    """Signed in at the root, an import into team-a is undone in team-a, never in the root's mount of that name."""
+    path, cb = f"undo-ns-{secrets.token_hex(3)}", connect(client, 1, "root-b")
+    h = {"X-Vault-Token": "root-b"}
+    ns, root = f"{vaults[1]}/v1/team-a/app-config", f"{vaults[1]}/v1/app-config"
+    for base in (ns, root):
+        for v in ("v1", "v2"):
+            httpx.post(f"{base}/data/{path}", headers=h, json={"data": {"k": v}}).raise_for_status()
+    try:
+        w = {"conn_id": cb, "namespace": "team-a", "mount": "app-config", "path": path, "action": "write",
+             "old_version": 1, "new_version": 2}
+        plan = client.post("/api/undo", json={"writes": [w]}).json()
+        assert plan["entries"][0]["vault"]["namespace"] == "team-a"
+        out = client.post("/api/undo/apply", json={"plan": plan, "conn_ids": [cb], "confirm": True}).json()
+        assert out["outcome"] == "applied", out
+        assert httpx.get(f"{ns}/data/{path}", headers=h).json()["data"]["data"] == {"k": "v1"}
+        assert httpx.get(f"{root}/data/{path}", headers=h).json()["data"]["data"] == {"k": "v2"}
+        entry = json.loads(next(x for x in audit_lines if '"undo.apply"' in x))
+        assert entry["target"]["namespace"] == "team-a"
+        r = client.post("/api/undo", json={"writes": [w | {"namespace": "../x"}]})
+        assert r.status_code == 422
+    finally:
+        for base in (ns, root):
+            httpx.delete(f"{base}/metadata/{path}", headers=h)
+
+
+def test_undo_connections_reach_child_namespaces_only():
+    """A connection covers its own namespace and those below it: not its parents, siblings, or look-alikes."""
+    from lockstep.api.plans import PlanVault
+    from lockstep.api.undo import UndoEntry, _connection_for
+    from lockstep.session import Connection
+    s = Settings(session_key="x" * 32)
+
+    def conn(ns):
+        return Connection(id="x", name="V", url="https://v", token="t", auth_method="token", namespace=ns)
+
+    def entry(ns):
+        return UndoEntry(vault=PlanVault(vault="https://v", preset=False, namespace=ns, mount="kv"), path="p",
+                         action="delete", current_version=1)
+
+    assert _connection_for(entry("team-a/apps"), [conn(None)], s).namespace == "team-a/apps"
+    assert _connection_for(entry("team-a/apps"), [conn("team-a")], s).namespace == "team-a/apps"
+    for have, want in (("team-a", None), ("team-a", "team-b"), ("team-a", "team-ab"), ("team-a/apps", "team-a")):
+        with pytest.raises(HTTPException):
+            _connection_for(entry(want), [conn(have)], s)
+
+
+def test_undo_plans_hold_a_whole_vault_import():
+    from lockstep.api.undo import CreateRequest
+    w = {"conn_id": "c", "mount": "m", "action": "write", "new_version": 1}
+    assert len(CreateRequest(writes=[w | {"path": f"p{i}"} for i in range(5000)]).writes) == 5000
+
+
+def test_mount_creation_audit_names_the_vault_and_failures(client, opened, audit_lines, vaults):
+    m = opened
+    client.post("/api/vault-import/apply", json=body(m, create_mounts=True, expected=[{}, {}], confirm=True))
+    ok = [json.loads(x) for x in audit_lines if '"mount.create"' in x]
+    assert {(e["outcome"], e["vault"], e["url"]) for e in ok} == {("created", "Vault B", vaults[1])}
+    m.b.remove()
+    audit_lines.clear()
+    # alice-like token: may list mounts and write KV, but not create a mount
+    name = f"vx-nomount-{m.tag}"
+    m.b.raw("POST", f"sys/policies/acl/{name}", {"policy": 'path "sys/mounts" { capabilities = ["read"] }'})
+    token = m.b.raw("POST", "auth/token/create", {"policies": [name]})["auth"]["client_token"]
+    try:
+        cid = connect(client, 1, token)
+        r = client.post("/api/vault-import/apply", json=body(m, conn_id=cid, create_mounts=True, expected=[{}, {}], confirm=True))
+        assert all(s["error"] and not s["created"] for s in r.json()["sections"])
+        bad = [json.loads(x) for x in audit_lines if '"mount.create"' in x]
+        assert [(e["outcome"], e["vault"]) for e in bad] == [("denied", "Vault B")] * 2
+        assert bad[0]["mount"] == m.two and bad[0]["actor"]["identity"] and bad[0]["message"]
+    finally:
+        m.b.raw("DELETE", f"sys/policies/acl/{name}")

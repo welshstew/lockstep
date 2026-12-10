@@ -340,7 +340,7 @@ take approvals the same way.
 
 After copies or a plan are applied, **Make an undo plan** (in the review dialog, or under a
 plan's result in **Sync plans**) downloads a signed file that undoes them. It's offered after an
-import too, and in Browse after a save or an applied review of staged edits. For each secret
+import too (of one mount or a Vault export), and in Browse after a save or an applied review of staged edits. For each secret
 written, it records the version the apply replaced and the version it left. It holds no values.
 
 Open it in **Sync plans**, **Check undo plan**, tick the confirmation and **Apply undo plan**:
@@ -348,6 +348,9 @@ Open it in **Sync plans**, **Check undo plan**, tick the confirmation and **Appl
 - **A secret that was overwritten** gets its old version back: Lockstep reads that version from
   Vault's KV history and writes it again as a new version, with check-and-set.
 - **A secret the apply created** is soft-deleted, and **one it soft-deleted** is undeleted.
+- **After a Vault import,** the plan covers every mount, in each namespace it went to: sign in to the
+  same namespace as the import, or one above those. Only secrets are put back: mounts the import
+  created stay (empty), and custom metadata isn't restored.
 - **From Browse,** writes and rollbacks are undone this way, and a soft-delete of the latest
   version is undeleted. An undelete, a destroy, or deleting older versions can't be.
 - **Nothing is undone** for a secret someone has written since the apply, or whose old version
@@ -529,8 +532,9 @@ A **Vault export** holds many KV mounts of one Vault in one file: to move a Vaul
 3. **Create missing mounts** creates each missing mount as KV v2, with the exported description and settings. Without it, a missing mount is skipped. Existing mounts keep their own settings.
 4. Rules, transforms and **Delete what isn't in the file** apply within every mount, as above.
 5. **Preview import** groups the plan by mount: *Existing mount*, *New mount (KV v2)*, or *Skipped* with the reason. Then one confirmation for the whole file.
+6. Afterwards, **Make an undo plan** downloads a file that [undoes the import](#undo-an-apply).
 
-Lockstep never creates namespaces (a missing one is skipped), never changes or disables an existing mount, and writes only KV v2: a KV v1 mount in the file goes into a KV v2 mount, and a KV v1 target is skipped. Unchanged secrets get their custom metadata back if it differs. Where a Vault is read-only on this server, or its access changes only through approved plans, Lockstep doesn't create mounts there. Creating a mount is audit-logged (`"event": "mount.create"`), and so is each export (`"event": "vault-export"`, with the mounts' names). API: `POST /api/vault-exports/stream`, `/api/vault-exports/open`, `/api/vault-import/preview` and `/api/vault-import/apply`.
+Lockstep never creates namespaces (a missing one is skipped), never changes or disables an existing mount, and writes only KV v2: a KV v1 mount in the file goes into a KV v2 mount, and a KV v1 target is skipped. Unchanged secrets get their custom metadata back if it differs. Where a Vault is read-only on this server, or its access changes only through approved plans, Lockstep doesn't create mounts there. Creating a mount is audit-logged (`"event": "mount.create"`, also when Vault refuses), and so is each export (`"event": "vault-export"`, with the mounts' names). API: `POST /api/vault-exports/stream`, `/api/vault-exports/open`, `/api/vault-import/preview` and `/api/vault-import/apply`.
 
 
 ## 7. Policies
@@ -685,7 +689,7 @@ Every write goes through a review:
 
 Vault keeps no versions of policies or roles, so each item is read again just before writing and skipped as **Changed** if it moved since the review. Policies are written before the roles that use them, and deletes come last. A role is written whole: fields you left out go back to their defaults.
 
-`root` and `default` can't be changed from Lockstep. Writes are audit-logged as `policy.write`, `policy.delete`, `role.write` and `role.delete`, with a hash of what was there before. Where Terraform owns policies, set `LOCKSTEP_POLICY_APPLY=off`: building and downloading for an admin still work.
+`root` and `default` can't be changed from Lockstep. Writes are audit-logged as `policy.write`, `policy.delete`, `role.write` and `role.delete`, with a hash of what was there before. Where Terraform owns policies, set `LOCKSTEP_POLICY_APPLY=off`: building and downloading for an admin still work. Where it owns only some of them, the review can [mark those](configuration.md#objects-opentofu-manages), warn or refuse to write them, and offer **Download as OpenTofu change**.
 
 #### Access plans
 
@@ -701,6 +705,24 @@ When you can't write policies or roles yourself, **Save as access plan** prepare
   <source media="(prefers-color-scheme: dark)" srcset="images/28-access-plan-dark.png">
   <img alt="An access plan opened for review" src="images/28-access-plan-light.png">
 </picture>
+
+### Review an OpenTofu plan
+
+**Review an OpenTofu plan** says what an OpenTofu or Terraform plan does to access before it's applied: who could do what, before and after. Make the file it reads with:
+
+```sh
+tofu plan -out plan.out
+tofu show -json plan.out > plan.json
+```
+
+Choose which signed-in Vault to **check against**, or **No Vault** to compare only what the policies and roles mean, then **Choose a plan…**.
+
+- **Policies and roles:** each is marked *Widens*, *Narrows*, *Mixed*, *Formatting* (the text changes, the access doesn't) or *Can't judge* (only known when the plan is applied), with the paths or fields that change. The ones to look at start open. [What each means](cli.md#reviewing-an-opentofu-plan) is the same as on the command line.
+- **On real secrets:** with a Vault, how many secrets gain or lose each kind of access, and who holds the policy. **Show each secret** opens the grid from **Compare access**, before and after.
+- **What's sent:** a plan holds every sensitive value in plain text, Vault secrets included. The browser keeps only the policies, auth roles, groups and auth methods, and of those only the fields the review compares; nothing else in the file leaves it. The server filters again, and neither stores nor logs what it gets.
+- **Rights needed:** with a Vault, the read-only policy is enough; what your token can't see is listed under **Notes**. No secret values are read and nothing is written.
+
+In a pipeline, use [`lockstep policy review`](cli.md#reviewing-an-opentofu-plan), which can also fail the check.
 
 ### Compare policies across Vaults
 
@@ -765,6 +787,8 @@ Not copied: database connections and static roles, GCP rolesets and accounts, LD
 - leaves paths out (`sandbox-*`).
 
 Write one with **New profile…**, which keeps it in this browser, or share them from the server with `LOCKSTEP_CONFIG_PROFILES` (chart value `configProfiles`). Paired rows show both paths (`kv-dev/ ⇄ kv-prod/`).
+
+**Download as OpenTofu** turns one Vault's structure into OpenTofu or Terraform (1.11 or newer), to bring a Vault set up by hand under it. Pick the Vault, what to include and what to leave out. The zip holds resources and `import` blocks: the first `tofu plan` imports everything and changes nothing, and the `README.md` in it says how to check that. Nothing is written to Vault, and secrets aren't included. [What it covers](cli.md#a-vaults-configuration-as-opentofu).
 
 It needs `read` on `sys/mounts` and `sys/auth` (and on `auth/<path>/config` for the configuration, and `list`/`read` on the engines' roles and keys). Without them, Lockstep uses the mount list your token can see and says what's missing. In CI: [`lockstep config compare`](cli.md#configuration).
 

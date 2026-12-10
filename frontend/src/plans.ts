@@ -1,7 +1,7 @@
 import { api } from "./api";
-import type { BrowseEditResult, ChangeResult, SyncPlan, UndoPlan } from "./types";
+import type { BrowseEditResult, ChangeResult, SectionResult, SyncPlan, UndoPlan } from "./types";
 
-type UndoWrite = { conn_id: string; mount: string; path: string; action: "write" | "delete"; old_version: number | null; new_version: number | null };
+type UndoWrite = { conn_id: string; namespace?: string; mount: string; path: string; action: "write" | "delete"; old_version: number | null; new_version: number | null };
 
 export const planFileName = (p: SyncPlan, ext: "json" | "md") =>
   `lockstep-plan-${p.created_at.slice(0, 10)}-${p.id.slice(0, 8)}.${ext}`;
@@ -26,10 +26,18 @@ export async function downloadReport(p: SyncPlan) {
 /** Make an undo plan for what these results (copies, a plan, an import) wrote, and download it.
  * Returns the file name. */
 export async function downloadUndoPlan(results: ChangeResult[], undoes?: string): Promise<string> {
-  return downloadUndo(results.filter((r) => r.status === "applied" && r.target_conn_id && r.target_mount && r.target_path)
-    .map((r) => ({ conn_id: r.target_conn_id!, mount: r.target_mount!, path: r.target_path!, action: r.action ?? "write",
-                   old_version: r.old_version, new_version: r.new_version })), undoes);
+  return downloadUndo(undoWrites(results), undoes);
 }
+
+const undoWrites = (results: ChangeResult[]): UndoWrite[] =>
+  results.filter((r) => r.status === "applied" && r.target_conn_id && r.target_mount && r.target_path)
+    .map((r) => ({ conn_id: r.target_conn_id!, mount: r.target_mount!, path: r.target_path!, action: r.action ?? "write",
+                   old_version: r.old_version, new_version: r.new_version }));
+
+/** What an undo plan can put back from a Vault import: each mount's writes and deletions, in the
+ * namespace it went to (the connection is the one signed in to, which may be above it). */
+export const vaultUndoWrites = (sections: SectionResult[]): UndoWrite[] =>
+  sections.flatMap((s) => undoWrites(s.result?.results ?? []).map((w) => ({ ...w, namespace: s.target_namespace })));
 
 /** What an undo plan can put back from Browse edits: writes and rollbacks (the old version, or a
  * soft-delete if the edit created the secret), and a soft-delete of the latest version

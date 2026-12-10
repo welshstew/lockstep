@@ -60,6 +60,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* Preset Vault connections as the JSON the app expects. */}}
 {{- define "lockstep.presets" -}}
+{{- if and .Values.managedState.configMap .Values.managedState.secret }}{{ fail "managedState: set configMap or secret, not both" }}{{ end }}
 {{- $out := list }}
 {{- range .Values.vaults }}
 {{- if not (and .name .url) }}{{ fail "each entry in vaults needs a name and a url" }}{{ end }}
@@ -74,6 +75,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- with .approverPolicies }}{{ $_ := set $v "approver_policies" . }}{{ end }}
 {{- with .exportMode }}{{ $_ := set $v "export" . }}{{ end }}
 {{- with .exportProtection }}{{ $_ := set $v "export_protection" . }}{{ end }}
+{{- with .managedBy }}{{ $_ := set $v "managed_by" . }}{{ end }}
+{{- with .managedState }}
+{{- if not (or $.Values.managedState.configMap $.Values.managedState.secret) }}{{ fail "vaults[].managedState needs managedState.configMap or managedState.secret" }}{{ end }}
+{{- $files := list }}{{ range . }}{{ $files = append $files (printf "/etc/lockstep/managed/%s" .) }}{{ end }}
+{{- $_ := set $v "managed_state" $files }}
+{{- end }}
+{{- with .managedWrites }}{{ $_ := set $v "managed_writes" . }}{{ end }}
 {{- $out = append $out $v }}
 {{- end }}
 {{- toJson $out }}

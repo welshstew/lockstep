@@ -148,11 +148,15 @@ async def _labels_to_restore(v: VaultClient, w: _Section) -> list[str]:
     return await core.labels_to_restore(v, w.target.mount, w.prep, w.plans)
 
 
+def _who(conn) -> dict:
+    """Who is writing, and where, for the audit log."""
+    return {"vault": conn.name, "url": conn.url, "namespace": conn.namespace,
+            "actor": {"identity": conn.display_name, "auth": conn.auth_method}}
+
+
 async def _write_labels(v: VaultClient, w: _Section, paths: list[str], where: str, conn) -> int:
     """Write the file's custom metadata on these paths; the number that failed."""
-    failed = await core.write_labels(v, w.target.mount, w.prep, paths,
-                                     who={"vault": conn.name, "url": conn.url, "namespace": conn.namespace,
-                                          "actor": {"identity": conn.display_name, "auth": conn.auth_method}})
+    failed = await core.write_labels(v, w.target.mount, w.prep, paths, who=_who(conn))
     for path, err in failed:
         print(f"  failed    {where}/{path}: its custom metadata wasn't written: {err}")
     return len(failed)
@@ -164,7 +168,7 @@ async def _apply(w: _Section, client, conn, name: str, settings, args) -> bool:
     if w.target.state == "new":
         try:
             async with client(w.target.namespace) as v:
-                await create_mount(v, w.target.mount, w.section, conn.namespace)
+                await create_mount(v, w.target.mount, w.section, _who(conn))
         except MountSettingsError as e:
             print(f"  failed    {where}: created, but its settings weren't set: {e}")
             return False

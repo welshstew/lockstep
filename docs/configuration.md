@@ -32,6 +32,8 @@ All configuration comes from environment variables prefixed `LOCKSTEP_`. Lists a
 | `LOCKSTEP_API_DOCS` | `on` | Serve the interactive API documentation (Swagger UI at `/api/docs`) and `/api/openapi.json`. `off` hides both; the API itself is unchanged. Swagger UI loads its script from jsDelivr, so `/api/docs` alone gets a Content-Security-Policy that allows it. Chart value `apiDocs` |
 | `LOCKSTEP_USER_WRITE` | `off` | Let Policies › Roles create userpass users and reset their passwords (a generated password is shown once; audit-logged without it). Meant for development Vaults. Chart value `userWrite` |
 | `LOCKSTEP_POLICY_APPLY` | `on` | Let the Policies tab write and delete ACL policies and Kubernetes/JWT/OIDC roles (after a review; Vault's policies still decide who may). `off` where Terraform or another tool owns them: building, comparing and downloading for an admin still work. Chart value `policyApply` |
+| `LOCKSTEP_MANAGED_BY` | none | Objects [OpenTofu or Terraform manages](#objects-opentofu-manages), as JSON: `{"opentofu": ["policy:payments-*", "auth/kubernetes/role/*"]}`. Chart value `managedBy` |
+| `LOCKSTEP_MANAGED_WRITES` | `warn` | Writing one of those objects from Lockstep: `warn` that the next apply reverts it, or `block` it. Chart value `managedWrites` |
 | `LOCKSTEP_READ_ONLY` | `false` | Make this Lockstep look-only: every write is hidden in the UI and refused by the API (Browse edits, copies, overrides, deleting keys, imports, plan applies, destroys). Browsing, comparing, exports, explaining and comparing policies, and creating sync plans still work. Chart value `readOnly` |
 | `LOCKSTEP_RATE_LIMIT_PER_MINUTE` | `0` (off) | Limit API requests per client address, for an install open to anyone (the public demo uses 180). Over the limit, the API answers `429` with `Retry-After`. Held in memory per process, so each replica counts on its own. Behind a reverse proxy the address is the client's only if the proxy sets `X-Forwarded-For` (the image trusts it). Set with `extraEnv` in the Helm chart |
 | `LOCKSTEP_RATE_LIMIT_BURST` | a quarter of the per-minute limit, at least 20 | How many requests a client may make at once before the per-minute rate applies |
@@ -64,6 +66,8 @@ Each preset can limit what Lockstep writes to that Vault, so one installation ca
 | `approver_policies` | `[]` | Only someone holding one of these Vault policies on this Vault can [approve](#four-eyes-approvals) plans writing to it |
 | `export` | `LOCKSTEP_EXPORT_MODE` | Exports from this Vault: `encrypted`, `any` or `off`. It replaces the server's setting, so it can be stricter (`"export": "off"` for Prod) or looser (`"export": "any"` for a dev Vault on a server that otherwise only allows encrypted exports) |
 | `export_protection` | `LOCKSTEP_EXPORT_PROTECTION` | How an encrypted export from this Vault may be protected (`key`, `passphrase`, `age`, `teams`), on top of the server's setting: `["teams"]` for Prod means only a team's age keys. Chart: `vaults[].exportProtection` |
+| `managed_state` | `[]` | Files listing [what OpenTofu manages](#a-list-from-opentofu-state) in this Vault. Chart: `vaults[].managedState` |
+| `managed_by`, `managed_writes` | `LOCKSTEP_MANAGED_BY` and `LOCKSTEP_MANAGED_WRITES` | [Objects OpenTofu manages](#objects-opentofu-manages) in this Vault: the patterns add to the server's, and `warn` or `block` replaces its setting |
 
 - **Paths** are what a write changes, as Vault names it. For a KV secret that's `<mount>/<path>`, without `data/`, such as `app-config/billing/db`. Anything else uses its API path: `sys/policies/acl/<name>` (policy applies, and the policy *Try* creates for a moment), `auth/<mount>/role/<name>`, `auth/<mount>/users/<name>`, `identity/group/name/<name>`, `sys/mounts/<mount>/tune`, `<mount>/issue/<role>` (PKI), `<mount>/creds/<role>` (database credentials) and `sys/leases/revoke/<lease ID>`. `*` matches one path segment and `**` any number, and `a/**` covers `a` itself.
 - **Enforcement:** the API refuses what the rules forbid, whatever the user's Vault policies allow. Copies, sync plans and imports mark each refused secret *invalid* with the reason, while destroys and single writes answer 403. The rules come on top of Vault's policies, which still decide everything else: every write uses the user's own token.
@@ -72,6 +76,45 @@ Each preset can limit what Lockstep writes to that Vault, so one installation ca
 - **Same address:** the rules follow the Vault's address. A user who types a preset's address by hand, or opens a namespace from a preset connection, gets that preset's rules. When several presets share an address, the strictest applies.
 
 `LOCKSTEP_READ_ONLY` still makes the whole installation look-only. Chart: `vaults[].writable`, `allowDestroy`, `writePaths`, `denyPaths`, `approvals`, `approverPolicies` and `exportMode`.
+
+### Objects OpenTofu manages
+
+Where OpenTofu or Terraform manages part of a Vault, a change made in Lockstep lasts only until the next apply. Tell Lockstep which objects those are, and it says so before writing one:
+
+```sh
+LOCKSTEP_MANAGED_BY='{"opentofu": ["policy:payments-*", "auth/kubernetes/role/*", "sys/mounts/pki*"]}'
+LOCKSTEP_MANAGED_WRITES=warn
+```
+
+- **Keys:** `policy:<name>`, `auth/<mount>/role/<name>`, `identity/group/<name>`, `sys/mounts/<path>` and `sys/auth/<path>` (tuning), and `<mount>/<kind>/<name>` for engine roles, such as `pki/roles/web`. `*` matches one path segment and `**` any number. In a child namespace, keys are relative to the namespace.
+- **In the write review:** a managed object is marked *managed by OpenTofu*, with a warning that the next apply reverts the change. **Download as OpenTofu change** gives the same change as a `.tf` file, with `import` blocks for what already exists, to put in a pull request. Policies and roles become resources; anything else is listed as a comment to change by hand.
+- **`block`** refuses to write managed objects directly and logs a `write.refused` event. Other items in the same review are still written. An [access plan](usage.md#access-plans) can still change them, for when it can't wait for an apply; ask for [approvals](#four-eyes-approvals) to make that take two people.
+- **What's covered:** writes from the Policies and Configuration tabs. Secrets, userpass users, and the KV mounts an import creates aren't checked. The audit log names the tool as `managed_by` on writes to managed objects.
+
+#### A list from OpenTofu state
+
+Instead of patterns, or as well, Lockstep can read exactly what OpenTofu manages from its state. After each apply, have the pipeline make the list and publish it:
+
+```sh
+tofu show -json | lockstep config managed --tofu-state /dev/stdin --out prod.json
+kubectl create configmap lockstep-managed --from-file=prod.json --dry-run=client -o yaml | kubectl apply -f -
+```
+
+and name the file in that Vault's preset:
+
+```yaml
+managedState: {configMap: lockstep-managed}
+vaults:
+  - {name: Production, url: https://vault-prod, managedState: [prod.json], managedWrites: block}
+```
+
+Without the chart, that's `"managed_state": ["/path/prod.json"]` in `LOCKSTEP_PRESET_CONNECTIONS`.
+
+- **The list holds names, no values:** object keys and resource addresses, so it can go in a ConfigMap. The write review names the resource to change. `managed_state` also takes the state JSON itself, but that holds secrets in plain text: if you use it, keep it in a Secret.
+- **It's read again when the file changes,** with no restart. If a file goes missing or breaks later, Lockstep keeps what it last listed and logs a warning. If it was never readable, reviews say so, and `block` refuses every direct write to that Vault from the Policies and Configuration tabs.
+- **Namespaces:** a resource without `namespace` is taken to be in the preset's namespace.
+
+To turn off all of those writes instead, set `LOCKSTEP_POLICY_APPLY=off`. To find what OpenTofu *doesn't* manage, use [`lockstep policy diff --tofu-state`](cli.md#policies).
 
 ### Browser security headers
 

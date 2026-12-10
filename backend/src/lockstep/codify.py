@@ -1,0 +1,831 @@
+"""Codify: a live Vault's structure as OpenTofu (or Terraform) that adopts it without changes.
+
+`read()` reads one Vault, read-only; `generate()` turns what it read into files: one .tf per area, an
+`import` block for every object, and a README. The bar for every resource type here is a first
+`tofu plan` that imports and changes nothing (scripts/codify-check.sh checks it against real Vaults).
+What can't meet it is left out, and the README says so.
+
+Covered: secrets engine mounts, auth methods (with JWT/OIDC and Kubernetes configuration), ACL
+policies, Kubernetes, JWT/OIDC and AppRole auth roles, PKI roles, database connections and dynamic
+roles, Transit keys, and system settings: password policies, rate-limit and lease-count quotas,
+audit devices, and identity groups.
+
+Secrets: Vault doesn't return a database password, an OIDC client secret or a Kubernetes reviewer
+token. Each becomes a pair of variables feeding the provider's write-only arguments: left null, Vault
+keeps the secret it has. Write-only arguments need OpenTofu or Terraform 1.11. No value Vault does
+return that could hold a secret is ever written to a file.
+
+See docs/proposals/opentofu-state-and-codify.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import re
+import time
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from .policy.compare import _regex
+from .policy.roles import TF_RESOURCE, kind_of, normalise, seconds
+from .vault import VaultClient, VaultError, _q
+
+KINDS = ("mounts", "auth", "policies", "roles", "pki", "database", "transit", "system")
+PROVIDER = "~> 5.10"
+TOOL_VERSION = ">= 1.11.0"  # write-only arguments, ephemeral variables
+MAX_NAMES = 5000
+
+# Mounts every Vault has, and that nothing may disable
+SYSTEM_TYPES = {"system", "identity", "cubbyhole", "token", "agent_registry", "ns_system", "ns_identity",
+                "ns_cubbyhole", "ns_token"}
+BUILT_IN_POLICIES = {"root", "default", "default-ceiling"}
+
+
+class CodifyError(Exception):
+    """Can't codify this Vault (the message says why)."""
+
+
+# --------------------------------------------------------------------------- reading
+
+
+@dataclass
+class Source:
+    """What was read from Vault, unprocessed. Keys of the object maps are (mount, name)."""
+
+    mounts: dict[str, dict] = field(default_factory=dict)
+    auth: dict[str, dict] = field(default_factory=dict)
+    auth_tune: dict[str, dict] = field(default_factory=dict)
+    auth_config: dict[str, dict] = field(default_factory=dict)
+    policies: dict[str, str] = field(default_factory=dict)
+    roles: dict[tuple[str, str], dict] = field(default_factory=dict)
+    pki: dict[tuple[str, str], dict] = field(default_factory=dict)
+    connections: dict[tuple[str, str], dict] = field(default_factory=dict)
+    database: dict[tuple[str, str], dict] = field(default_factory=dict)
+    transit: dict[tuple[str, str], dict] = field(default_factory=dict)
+    system: dict[str, dict] = field(default_factory=dict)  # by path: "sys/quotas/rate-limit/api", "identity/group/ops"
+    missing: list[str] = field(default_factory=list)
+
+
+def _path(*parts: str) -> str:
+    return "/".join("/".join(_q(s) for s in p.strip("/").split("/")) for p in parts)
+
+
+async def read(v: VaultClient, kinds: set[str] | None = None) -> Source:
+    want = kinds or set(KINDS)
+    s = Source()
+    sem = asyncio.Semaphore(16)
+
+    async def call(method: str, path: str, what: str) -> dict | None:
+        async with sem:
+            try:
+                return (await v.request(method, path)).get("data")
+            except VaultError as e:
+                if e.denied:
+                    s.missing.append(what)
+                    return None
+                if e.status in (404, 405):
+                    return None
+                raise
+
+    async def settings(base: str, shown: str) -> None:
+        async def one(n: str) -> None:
+            d = await call("GET", f"{base}/{_path(n)}", f"read on {base}/*")
+            if d is not None:
+                s.system[f"{shown}/{n}"] = d
+        await asyncio.gather(*(one(n) for n in await names(base)))
+
+    async def audit() -> None:
+        for p, d in (await call("GET", "sys/audit", "read on sys/audit") or {}).items():
+            if isinstance(d, dict) and d.get("type"):
+                s.system[f"sys/audit/{p.strip('/')}"] = d
+
+    async def names(path: str) -> list[str]:
+        data = await call("LIST", path, f"list on {path}")
+        out = [n for n in (data or {}).get("keys") or [] if not n.endswith("/")]
+        if len(out) > MAX_NAMES:
+            raise CodifyError(f"{path} lists {len(out)} objects, more than the {MAX_NAMES} Lockstep codifies at once")
+        return out
+
+    async def each(base: str, into: dict[tuple[str, str], dict], mount: str) -> None:
+        async def one(n: str) -> None:
+            d = await call("GET", f"{base}/{_path(n)}", f"read on {base}/*")
+            if d is not None:
+                into[(mount, n)] = d
+        await asyncio.gather(*(one(n) for n in await names(base)))
+
+    mounts = await call("GET", "sys/mounts", "read on sys/mounts")
+    auth = await call("GET", "sys/auth", "read on sys/auth")
+    if mounts is None or auth is None:
+        raise CodifyError("codifying needs read on sys/mounts and sys/auth")
+    s.mounts = {p.strip("/"): m for p, m in mounts.items() if m.get("type") not in SYSTEM_TYPES}
+    s.auth = {p.strip("/"): m for p, m in auth.items() if m.get("type") not in SYSTEM_TYPES}
+
+    jobs = []
+    for p, m in s.mounts.items():
+        t = m.get("type")
+        if t == "pki" and "pki" in want:
+            jobs.append(each(f"{_path(p)}/roles", s.pki, p))
+        elif t == "database" and "database" in want:
+            jobs += [each(f"{_path(p)}/config", s.connections, p), each(f"{_path(p)}/roles", s.database, p)]
+        elif t == "transit" and "transit" in want:
+            jobs.append(each(f"{_path(p)}/keys", s.transit, p))
+
+    async def auth_details(p: str, t: str) -> None:
+        tune = await call("GET", f"sys/auth/{_path(p)}/tune", f"read on sys/auth/{p}/tune")
+        if tune is not None:
+            s.auth_tune[p] = tune
+        if t in ("jwt", "oidc", "kubernetes"):
+            config = await call("GET", f"auth/{_path(p)}/config", f"read on auth/{p}/config")
+            if config is not None:
+                s.auth_config[p] = config
+
+    async def policies() -> None:
+        async def one(n: str) -> None:
+            d = await call("GET", f"sys/policies/acl/{_path(n)}", "read on sys/policies/acl/*")
+            if d is not None and d.get("policy"):
+                s.policies[n] = d["policy"]
+        await asyncio.gather(*(one(n) for n in await names("sys/policies/acl") if n not in BUILT_IN_POLICIES))
+
+    for p, m in s.auth.items():
+        t = m.get("type") or ""
+        if "auth" in want:
+            jobs.append(auth_details(p, t))
+        if kind_of(t) and "roles" in want:
+            jobs.append(each(f"auth/{_path(p)}/role", s.roles, p))
+    if "policies" in want:
+        jobs.append(policies())
+    if "system" in want:
+        jobs += [audit(), settings("identity/group/name", "identity/group"),
+                 *(settings(p, p) for p in ("sys/policies/password", "sys/quotas/rate-limit", "sys/quotas/lease-count"))]
+    await asyncio.gather(*jobs)
+    s.missing = sorted(set(s.missing))
+    return s
+
+
+# --------------------------------------------------------------------------- HCL
+
+
+class Ref(str):
+    """An HCL expression, written as it is, and the value it comes to (None: not known)."""
+
+    value: str | None
+
+    def __new__(cls, expression: str, value: str | None = None) -> Ref:
+        self = super().__new__(cls, expression)
+        self.value = value
+        return self
+
+
+def literal(v: Any) -> str:
+    if isinstance(v, Ref):
+        return str(v)
+    if isinstance(v, str):
+        return _string(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(literal(x) for x in v) + "]"
+    return json.dumps(v)
+
+
+def _string(s: str) -> str:
+    # JSON's escapes are HCL's, except that HCL has no \b or \f; ${ and %{ start a template
+    out = json.dumps(s, ensure_ascii=False).replace("\\b", "\\u0008").replace("\\f", "\\u000c")
+    return out.replace("${", "$${").replace("%{", "%%{")
+
+
+def text(s: str) -> str:
+    """Multi-line text as a heredoc, exact to the byte; a quoted string where a heredoc can't be."""
+    if "\r" in s or not s.strip() or any(ord(c) < 32 and c not in "\n\t" for c in s):
+        return _string(s)
+    end = "EOT"
+    while any(line.strip() == end for line in s.split("\n")):
+        end += "_"
+    body = s.replace("${", "$${").replace("%{", "%%{")
+    if s.endswith("\n"):
+        return f"<<{end}\n{body}{end}"
+    return f"chomp(<<{end}\n{body}\n{end}\n  )"
+
+
+Attrs = list[tuple[str, Any]]
+
+
+@dataclass
+class Block:
+    """A nested block: `tune { … }`."""
+
+    attrs: Attrs
+
+
+class Text(str):
+    """Text to write as a heredoc."""
+
+
+def _body(attrs: Attrs, pad: str = "  ") -> str:
+    """Attributes as `tofu fmt` writes them: the = of neighbouring one-line attributes lined up."""
+    out: list[str] = []
+    run: list[tuple[str, str]] = []
+
+    def flush() -> None:
+        width = max((len(k) for k, _ in run), default=0)
+        out.extend(f"{pad}{k.ljust(width)} = {v}" for k, v in run)
+        run.clear()
+
+    for k, v in attrs:
+        if isinstance(v, Block):
+            flush()
+            out += ["", f"{pad}{k} {{", _body(v.attrs, pad + "  "), f"{pad}}}"]
+        elif isinstance(v, dict):
+            flush()
+            width = max(len(literal(str(x))) for x in v)
+            out += [f"{pad}{k} = {{", *(f"{pad}  {literal(str(x)).ljust(width)} = {literal(y)}" for x, y in v.items()),
+                    f"{pad}}}"]
+        else:
+            value = text(v) if isinstance(v, Text) else literal(v)
+            if value.startswith("<<"):  # a heredoc lines up with the attributes above it
+                run.append((k, value))
+                flush()
+            elif "\n" in value:
+                flush()
+                out.append(f"{pad}{k} = {value}")
+            else:
+                run.append((k, value))
+    flush()
+    return "\n".join(out)
+
+
+def _cidr(x: str) -> str:
+    return x if "/" in x else f"{x}/{128 if ':' in x else 32}"
+
+
+def _tf_name(s: str) -> str:
+    n = re.sub(r"[^a-z0-9_]+", "_", s.lower()).strip("_") or "x"
+    return n if n[0].isalpha() or n[0] == "_" else f"_{n}"
+
+
+# --------------------------------------------------------------------------- the objects
+
+# PKI role fields: what the provider assumes when a field is left out. Anything else is written.
+_PKI: dict[str, Any] = {
+    "issuer_ref": "default", "ttl": "0", "max_ttl": "0", "allow_localhost": True, "allowed_domains": [],
+    "allowed_domains_template": False, "allow_bare_domains": False, "allow_subdomains": False,
+    "allow_glob_domains": False, "allow_any_name": False, "allow_wildcard_certificates": True,
+    "enforce_hostnames": True, "allow_ip_sans": True, "allowed_uri_sans": [], "allowed_uri_sans_template": False,
+    "allowed_other_sans": [], "allowed_serial_numbers": [], "allowed_user_ids": [], "server_flag": True,
+    "client_flag": True, "code_signing_flag": False, "email_protection_flag": False, "key_type": "rsa",
+    "key_bits": 2048, "signature_bits": None, "use_pss": False, "key_usage": None, "ext_key_usage": [],
+    "ext_key_usage_oids": [], "use_csr_common_name": True, "use_csr_sans": True, "ou": [], "organization": [],
+    "country": [], "locality": [], "province": [], "street_address": [], "postal_code": [],
+    "generate_lease": False, "no_store": False, "require_cn": True, "policy_identifiers": [],
+    "basic_constraints_valid_for_non_ca": False, "not_before_duration": "30s", "not_after": "",
+    "cn_validations": ["email", "hostname"], "serial_number_source": "json-csr",
+}
+_TRANSIT: dict[str, Any] = {
+    "type": "aes256-gcm96", "derived": False, "convergent_encryption": False, "exportable": False,
+    "allow_plaintext_backup": False, "deletion_allowed": False, "auto_rotate_period": 0,
+    "min_decryption_version": 1, "min_encryption_version": 0, "key_size": 0, "parameter_set": "",
+    "hybrid_key_type_pqc": "", "hybrid_key_type_ec": "",
+}
+JWT_FIELDS = ("oidc_discovery_url", "oidc_discovery_ca_pem", "oidc_client_id", "oidc_response_mode", "oidc_response_types",
+              "jwks_url", "jwks_ca_pem", "jwt_validation_pubkeys", "jwt_supported_algs", "bound_issuer", "default_role",
+              "provider_config")
+# Database plugins: the block their connection goes in. Each has password_wo.
+_PLUGINS = {"postgresql-database-plugin": "postgresql", "mysql-database-plugin": "mysql",
+            "mysql-aurora-database-plugin": "mysql_aurora", "mysql-rds-database-plugin": "mysql_rds",
+            "mysql-legacy-database-plugin": "mysql_legacy", "mssql-database-plugin": "mssql",
+            "mongodb-database-plugin": "mongodb"}
+_CONNECTION = ("username", "max_open_connections", "max_idle_connections", "max_connection_lifetime",
+               "username_template", "auth_type", "disable_escaping", "password_authentication", "contained_db",
+               "write_concern")
+_KNOWN_DETAILS = {"connection_url", *_CONNECTION}
+
+
+def inline_password(url: str) -> bool:
+    """Whether a connection URL or string holds its password, rather than {{password}}."""
+    rest = re.sub(r"\{\{\s*password\s*\}\}", "", url, flags=re.IGNORECASE)
+    if re.search(r"(password|passwd|pwd)\s*=\s*[^;&\s]", rest, re.IGNORECASE):
+        return True
+    return rest == url and ":" in url.split("://", 1)[-1].rpartition("@")[0]
+
+
+_TUNE_LISTS = ("audit_non_hmac_request_keys", "audit_non_hmac_response_keys", "passthrough_request_headers",
+               "allowed_response_headers")
+
+# An audit device's options, besides those that may hold credentials (an HTTP device's headers)
+AUDIT_OPTIONS = ("file_path", "path", "mode", "format", "prefix", "log_raw", "hmac_accessor", "elide_list_responses", "filter",
+                 "fallback", "exclude", "facility", "tag", "address", "socket_type", "write_timeout")
+# Quota fields, and the provider's default for each
+QUOTA_FIELDS: dict[str, Any] = {"rate": None, "max_leases": None, "path": "", "role": "", "interval": 1, "block_interval": 0,
+                                "group_by": "ip", "secondary_rate": 0}
+
+# What of each engine or method this doesn't cover, for the README
+_ENGINE_REST = {"kv": "its secrets, and KV settings such as versions kept",
+                "pki": "issuers, keys, and URL, CRL and ACME settings", "database": "static roles"}
+_AUTH_REST = {"jwt": "", "oidc": "", "kubernetes": "", "approle": "secret IDs"}
+
+
+@dataclass
+class Resource:
+    kind: str
+    path: str  # as people write it: "pki/roles/web", "auth/jwt", "policy:payments"
+    type: str
+    name: str
+    import_id: str
+    attrs: Attrs
+    protect: bool = False  # prevent_destroy: destroying it loses data
+    unread: str = ""  # an argument the provider doesn't read back on import
+
+    @property
+    def address(self) -> str:
+        return f"{self.type}.{self.name}"
+
+    def hcl(self) -> str:
+        body = _body(self.attrs)
+        inside = ["prevent_destroy = true"] if self.protect else []
+        if self.unread:
+            pad = "  " if self.protect else " "
+            inside.append(f"ignore_changes{pad}= [{self.unread}] # the provider doesn't read it when importing")
+        if inside:
+            body += "\n\n  lifecycle {\n    " + "\n    ".join(inside) + "\n  }"
+        return f'resource "{self.type}" "{self.name}" {{\n{body}\n}}\n'
+
+    def import_hcl(self) -> str:
+        return f"import {{\n  to = {self.address}\n  id = {literal(self.import_id)}\n}}\n"
+
+
+@dataclass
+class Secret:
+    variable: str
+    description: str
+
+
+@dataclass
+class Codified:
+    resources: list[Resource] = field(default_factory=list)
+    secrets: list[Secret] = field(default_factory=list)
+    left_out: list[dict[str, str]] = field(default_factory=list)  # {"path", "reason"}
+    missing: list[str] = field(default_factory=list)
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return {k: n for k in KINDS if (n := sum(r.kind == k for r in self.resources))}
+
+
+def _set(attrs: Attrs, name: str, value: Any, default: Any = None) -> None:
+    if value not in (None, "", [], {}) and value != default:
+        attrs.append((name, value))
+
+
+def _pki_value(k: str, v: Any) -> Any:
+    if k in ("ttl", "max_ttl"):
+        return str(v or 0)
+    if k == "not_before_duration":
+        return duration(v) if isinstance(v, int) else v
+    if k == "key_usage" and isinstance(v, list):
+        return sorted(v)
+    return v
+
+
+def ignorer(patterns: list[str]) -> Callable[[str], bool]:
+    """Whether a pattern names a path, or something it's under."""
+    compiled = [_regex(p.strip("/")) for p in patterns]
+
+    def ignored(path: str) -> bool:
+        parts = path.split("/")
+        tries = {path} | {"/".join(parts[:i]) for i in range(1, len(parts))}
+        return any(p.match(t) for p in compiled for t in tries)
+    return ignored
+
+
+def codify(s: Source, kinds: set[str] | None = None, ignore: list[str] | None = None) -> Codified:
+    from .api.vaultconfig import sensitive  # which imports this module
+    want = kinds or set(KINDS)
+    out = Codified(missing=list(s.missing))
+    taken: set[tuple[str, str]] = set()
+    refs: dict[tuple[str, str], Ref] = {}  # ("mount" | "auth", path) -> the resource's path attribute
+    ignored = ignorer(ignore or [])
+
+    def add(kind: str, path: str, type_: str, label: str, import_id: str, attrs: Attrs, protect: bool = False) -> Resource:
+        base = name = _tf_name(label)
+        n = 2
+        while (type_, name) in taken:
+            name, n = f"{base}_{n}", n + 1
+        taken.add((type_, name))
+        r = Resource(kind, path, type_, name, import_id, attrs, protect)
+        out.resources.append(r)
+        return r
+
+    def leave(path: str, reason: str) -> None:
+        out.left_out.append({"path": path, "reason": reason})
+
+    def secret(label: str, what: str, argument: str) -> Attrs:
+        """A pair of variables for a secret Vault doesn't return, and the arguments they feed."""
+        base = name = _tf_name(label)
+        n = 2
+        while any(x.variable == name for x in out.secrets):
+            name, n = f"{base}_{n}", n + 1
+        out.secrets.append(Secret(name, what))
+        return [(argument, Ref(f"var.{name}")), (f"{argument}_version", Ref(f"var.{name}_version"))]
+
+    def backend(area: str, path: str) -> Any:
+        return refs.get((area, path), path)
+
+    # Secrets engines
+    for path, m in sorted(s.mounts.items()):
+        t, c = m.get("type") or "", m.get("config") or {}
+        if "mounts" not in want or ignored(path):
+            continue
+        attrs: Attrs = [("path", path), ("type", t)]
+        _set(attrs, "description", m.get("description"))
+        _set(attrs, "options", dict(sorted((m.get("options") or {}).items())))
+        _set(attrs, "default_lease_ttl_seconds", c.get("default_lease_ttl"), 0)
+        _set(attrs, "max_lease_ttl_seconds", c.get("max_lease_ttl"), 0)
+        _set(attrs, "listing_visibility", c.get("listing_visibility"), "hidden")
+        for k in _TUNE_LISTS:
+            _set(attrs, k, _items(c.get(k)))
+        _set(attrs, "force_no_cache", c.get("force_no_cache"), False)
+        _set(attrs, "local", m.get("local"), False)
+        _set(attrs, "seal_wrap", m.get("seal_wrap"), False)
+        _set(attrs, "external_entropy_access", m.get("external_entropy_access"), False)
+        _set(attrs, "plugin_version", m.get("plugin_version"))
+        r = add("mounts", path, "vault_mount", path, path, attrs, protect=True)
+        refs[("mount", path)] = Ref(f"{r.address}.path", path)
+        rest = _ENGINE_REST.get(t, "" if t == "transit" else "everything configured in it")
+        if rest:
+            leave(f"{path}/", f"{t}: {rest}")
+
+    # Auth methods
+    for path, m in sorted(s.auth.items()):
+        t = m.get("type") or ""
+        if "auth" not in want or ignored(f"auth/{path}"):
+            continue
+        tune = _tune(m, s.auth_tune.get(path) or {})
+        attrs = [("path", path), ("type", t)]
+        _set(attrs, "description", m.get("description"))
+        _set(attrs, "local", m.get("local"), False)
+        config = s.auth_config.get(path) or {}
+        resource = "vault_auth_backend"
+        if t in ("jwt", "oidc") and config:
+            resource = "vault_jwt_auth_backend"
+            hidden = [k for k in config.get("provider_config") or {} if sensitive(k) or "service_account" in k]
+            if hidden:
+                leave(f"auth/{path}", f"{t} method whose provider configuration may hold credentials: {', '.join(hidden)}")
+                continue
+            for k in JWT_FIELDS:
+                _set(attrs, k, Text(config[k]) if k.endswith("_pem") and config.get(k) else config.get(k))
+            if config.get("jwks_pairs"):
+                leave(f"auth/{path}", "JWT/OIDC method with several JWKS URLs (jwks_pairs)")
+                continue
+            if config.get("namespace_in_state") is False:
+                attrs.append(("namespace_in_state", False))
+            if config.get("oidc_client_id"):
+                attrs += secret(f"auth_{path}_client_secret", f"OIDC client secret of auth/{path}", "oidc_client_secret_wo")
+        if tune:
+            attrs.append(("tune", Block(tune)))
+        r = add("auth", f"auth/{path}", resource, path, path, attrs, protect=True)
+        if resource == "vault_jwt_auth_backend" and m.get("description"):
+            r.unread = "description"
+        refs[("auth", path)] = Ref(f"{r.address}.path", path)
+        if t == "kubernetes" and config:
+            k8s: Attrs = [("backend", backend("auth", path)), ("kubernetes_host", config.get("kubernetes_host"))]
+            if config.get("kubernetes_ca_cert"):
+                k8s.append(("kubernetes_ca_cert", Text(config["kubernetes_ca_cert"])))
+            _set(k8s, "pem_keys", config.get("pem_keys"))
+            _set(k8s, "issuer", config.get("issuer"))
+            for k in ("disable_iss_validation", "disable_local_ca_jwt", "use_annotations_as_alias_metadata"):
+                if isinstance(config.get(k), bool):
+                    k8s.append((k, config[k]))
+            if config.get("token_reviewer_jwt_set", True):
+                k8s += secret(f"auth_{path}_reviewer_jwt", f"Token reviewer JWT of auth/{path}", "token_reviewer_jwt_wo")
+            add("auth", f"auth/{path}/config", "vault_kubernetes_auth_backend_config", path, f"auth/{path}/config", k8s)
+        rest = _AUTH_REST.get(t, "its configuration, users, groups and roles")
+        if rest:
+            leave(f"auth/{path}/", f"{t}: {rest}")
+
+    # ACL policies
+    for name, body in sorted(s.policies.items()):
+        if not ignored(f"policy:{name}"):
+            add("policies", f"policy:{name}", "vault_policy", name, name, [("name", name), ("policy", Text(body))])
+
+    # Auth roles
+    for (path, name), role in sorted(s.roles.items()):
+        if ignored(f"auth/{path}/role/{name}"):
+            continue
+        kind = kind_of(s.auth[path].get("type") or "")
+        attrs = [("backend", backend("auth", path)), ("role_name", name)]
+        for k, v in normalise(kind, role).items():
+            if k == "bound_claims":
+                # the provider takes strings, and keeps the order Vault has
+                v = {c: ",".join(map(str, x)) if isinstance(x, list) else x for c, x in sorted(role[k].items())}
+            if k == "token_bound_cidrs":
+                v = [_cidr(x) for x in v]
+            attrs.append((k, v))
+        add("roles", f"auth/{path}/role/{name}", TF_RESOURCE[kind], f"{path}_{name}", f"auth/{path}/role/{name}", attrs)
+
+    # PKI roles
+    for (path, name), role in sorted(s.pki.items()):
+        if ignored(f"{path}/roles/{name}"):
+            continue
+        attrs = [("backend", backend("mount", path)), ("name", name)]
+        for k, default in _PKI.items():
+            v = _pki_value(k, role.get(k))
+            if k in role and v != default and v is not None:
+                attrs.append((k, v))
+        add("pki", f"{path}/roles/{name}", "vault_pki_secret_backend_role", f"{path}_{name}", f"{path}/roles/{name}", attrs)
+
+    # Database connections and dynamic roles
+    connections: dict[tuple[str, str], Ref] = {}
+    for (path, name), conn in sorted(s.connections.items()):
+        where = f"{path}/config/{name}"
+        if ignored(where):
+            continue
+        details = conn.get("connection_details") or {}
+        block = _PLUGINS.get(conn.get("plugin_name") or "")
+        if not block:
+            leave(where, f"database connection: {conn.get('plugin_name') or 'unknown plugin'} isn't covered")
+            continue
+        if inline_password(details.get("connection_url") or ""):
+            leave(where, "database connection with a password inside its URL "
+                         "(use {{username}} and {{password}} in the URL instead)")
+            continue
+        if extra := sorted(k for k, x in details.items() if k not in _KNOWN_DETAILS and x not in (None, "", [], {}, False, 0)):
+            leave(where, f"database connection with settings that aren't covered: {', '.join(extra)}")
+            continue
+        inner: Attrs = []
+        _set(inner, "connection_url", details.get("connection_url"))
+        for k in _CONNECTION:
+            if k == "max_open_connections":  # unset in Vault: 0, or the provider writes its own default
+                inner.append((k, details.get(k) or 0))
+                continue
+            _set(inner, k, seconds(details[k]) if k == "max_connection_lifetime" and k in details else details.get(k))
+        if block == "postgresql" and not details.get("password_authentication"):
+            inner.append(("password_authentication", ""))
+        inner += secret(f"{path}_{name}_password", f"Password of the database connection {where}", "password_wo")
+        attrs = [("backend", backend("mount", path)), ("name", name)]
+        _set(attrs, "plugin_name", conn.get("plugin_name"))
+        _set(attrs, "plugin_version", conn.get("plugin_version"))
+        _set(attrs, "allowed_roles", conn.get("allowed_roles"))
+        _set(attrs, "root_rotation_statements", conn.get("root_credentials_rotate_statements"))
+        _set(attrs, "password_policy", conn.get("password_policy"))
+        for k in ("rotation_period", "rotation_window"):
+            _set(attrs, k, conn.get(k), 0)
+        _set(attrs, "rotation_schedule", conn.get("rotation_schedule"))
+        _set(attrs, "disable_automated_rotation", conn.get("disable_automated_rotation"), False)
+        _set(attrs, "skip_static_role_import_rotation", conn.get("skip_static_role_import_rotation"), False)
+        # The provider doesn't read this on import and takes it as false, so true needs ignoring at first
+        verify = bool(conn.get("verify_connection"))
+        attrs.append(("verify_connection", verify))
+        attrs.append((block, Block(inner)))
+        r = add("database", where, "vault_database_secret_backend_connection", f"{path}_{name}", where, attrs)
+        if verify:
+            r.unread = "verify_connection"
+        connections[(path, name)] = Ref(f"{r.address}.name", name)
+    for (path, name), role in sorted(s.database.items()):
+        if ignored(f"{path}/roles/{name}"):
+            continue
+        db = role.get("db_name") or ""
+        attrs = [("backend", backend("mount", path)), ("name", name), ("db_name", connections.get((path, db), db)),
+                 ("creation_statements", role.get("creation_statements") or [])]
+        for k in ("revocation_statements", "rollback_statements", "renew_statements"):
+            _set(attrs, k, role.get(k))
+        _set(attrs, "default_ttl", role.get("default_ttl"), 0)
+        _set(attrs, "max_ttl", role.get("max_ttl"), 0)
+        _set(attrs, "credential_type", role.get("credential_type"), "password")
+        _set(attrs, "credential_config", {k: str(v) for k, v in sorted((role.get("credential_config") or {}).items())})
+        add("database", f"{path}/roles/{name}", "vault_database_secret_backend_role", f"{path}_{name}",
+            f"{path}/roles/{name}", attrs)
+
+    # Transit keys
+    for (path, name), key in sorted(s.transit.items()):
+        where = f"{path}/keys/{name}"
+        if ignored(where):
+            continue
+        if key.get("imported_key") or key.get("type") == "managed_key":
+            leave(where, "Transit key made outside Vault, which OpenTofu can't recreate")
+            continue
+        attrs = [("backend", backend("mount", path)), ("name", name)]
+        for k, default in _TRANSIT.items():
+            _set(attrs, k, key.get(k), default)
+        add("transit", where, "vault_transit_secret_backend_key", f"{path}_{name}", where, attrs, protect=True)
+
+    # System settings
+    groups: dict[str, Resource] = {}  # by ID
+    for path, d in sorted(s.system.items() if "system" in want else ()):
+        area, name = system_area(path)
+        if ignored(path):
+            continue
+        if area == "sys/policies/password":
+            attrs = [("name", name), ("policy", Text(d.get("policy") or ""))]
+            _set(attrs, "entropy_source", d.get("entropy_source"))
+            add("system", path, "vault_password_policy", name, name, attrs)
+        elif area == "sys/audit":
+            options = {k: v for k, v in sorted((d.get("options") or {}).items()) if v not in (None, "")}
+            if unknown := sorted(options.keys() - set(AUDIT_OPTIONS)):
+                leave(path, f"audit device with options that aren't covered: {', '.join(unknown)}")
+                continue
+            attrs = [("path", name), ("type", d.get("type"))]
+            _set(attrs, "description", d.get("description"))
+            _set(attrs, "local", d.get("local"), False)
+            attrs.append(("options", options or Ref("{}")))
+            r = add("system", path, "vault_audit", name, name, attrs, protect=True)
+            if d.get("local"):
+                r.unread = "local"
+        elif area.startswith("sys/quotas/"):
+            attrs = [("name", name)]
+            for k, default in QUOTA_FIELDS.items():
+                _set(attrs, k, d.get(k), default)
+            # one for the whole Vault always is, and the provider doesn't read it on import
+            inherited = bool(d.get("inheritable") and d.get("path"))
+            _set(attrs, "inheritable", inherited, False)
+            r = add("system", path, f"vault_quota_{area.rpartition('/')[2].replace('-', '_')}", name, name, attrs)
+            if inherited:
+                r.unread = "inheritable"
+        elif area == "identity/group":
+            external = d.get("type") == "external"
+            attrs = [("name", d.get("name") or name), ("type", d.get("type") or "internal")]
+            _set(attrs, "policies", sorted(d.get("policies") or []))
+            if not external:  # signing in decides who's in an external one
+                _set(attrs, "member_entity_ids", sorted(d.get("member_entity_ids") or []))
+            _set(attrs, "metadata", dict(sorted((d.get("metadata") or {}).items())))
+            groups[d["id"]] = r = add("system", path, "vault_identity_group", name, d["id"], attrs)
+            if alias := d.get("alias"):
+                accessor = alias.get("mount_accessor") or ""
+                method = next((p for p, m in s.auth.items() if m.get("accessor") == accessor), None)
+                if ("auth", method) in refs:
+                    accessor = Ref(f"{refs['auth', method].rpartition('.')[0]}.accessor", accessor)
+                add("system", alias_path(alias), "vault_identity_group_alias", name, alias["id"], [
+                    ("name", alias.get("name")), ("mount_accessor", accessor),
+                    ("canonical_id", Ref(f"{r.address}.id", d["id"]))])
+    for i, r in groups.items():
+        d = next(x for x in s.system.values() if x.get("id") == i)
+        if d.get("type") != "external":
+            _set(r.attrs, "member_group_ids", [Ref(f"{groups[m].address}.id", m) if m in groups else m
+                                               for m in sorted(d.get("member_group_ids") or [])])
+
+    return out
+
+
+SYSTEM_AREAS = ("sys/policies/password", "sys/audit", "sys/quotas/rate-limit", "sys/quotas/lease-count",
+                "identity/group-alias", "identity/group")
+
+
+def system_area(path: str) -> tuple[str, str]:
+    """"sys/audit/a/b" -> ("sys/audit", "a/b")."""
+    area = next(a for a in SYSTEM_AREAS if path.startswith(f"{a}/"))
+    return area, path[len(area) + 1:]
+
+
+def alias_path(alias: dict) -> str:
+    return f"identity/group-alias/{alias.get('mount_accessor')}/{alias.get('name')}"
+
+
+def _items(v: list | None) -> list:
+    """Vault reports a list the provider left unset as [""]."""
+    return [x for x in v or [] if x != ""]
+
+
+def _tune(m: dict, tune: dict) -> Attrs:
+    """An auth method's `tune` block, or nothing when it's all defaults. The provider compares what the
+    tune endpoint reports, so TTLs the method inherits are written as Vault resolves them."""
+    c = m.get("config") or {}
+    if not (c.get("default_lease_ttl") or c.get("max_lease_ttl") or c.get("listing_visibility") not in (None, "", "hidden")
+            or c.get("token_type") not in (None, "", "default-service") or any(_items(c.get(k)) for k in _TUNE_LISTS)):
+        return []
+    attrs: Attrs = []
+    for k in ("default_lease_ttl", "max_lease_ttl"):
+        if tune.get(k):
+            attrs.append((k, duration(tune[k])))
+    _set(attrs, "listing_visibility", tune.get("listing_visibility"))
+    _set(attrs, "token_type", tune.get("token_type"))
+    for k in _TUNE_LISTS:
+        _set(attrs, k, _items(tune.get(k)))
+    return attrs
+
+
+def duration(n: int) -> str:
+    """90 -> 1m30s, 3600 -> 1h: how the provider writes it."""
+    h, rest = divmod(int(n), 3600)
+    m, sec = divmod(rest, 60)
+    return "".join(f"{x}{u}" for x, u in ((h, "h"), (m, "m"), (sec, "s")) if x) or "0s"
+
+
+# --------------------------------------------------------------------------- files
+
+_FILES = {"mounts": "mounts.tf", "auth": "auth.tf", "policies": "policies.tf", "roles": "roles.tf",
+          "pki": "pki.tf", "database": "database.tf", "transit": "transit.tf", "system": "system.tf"}
+LABELS = {"mounts": "Secrets engines", "auth": "Auth methods", "policies": "Policies", "roles": "Auth roles",
+          "pki": "PKI roles", "database": "Database connections and roles", "transit": "Transit keys",
+          "system": "System settings and groups"}
+
+
+def files(c: Codified, *, source: str = "", namespace: str | None = None) -> dict[str, str]:
+    """File name -> text."""
+    out = {"versions.tf": f'''terraform {{
+  required_version = "{TOOL_VERSION}"
+  required_providers {{
+    vault = {{
+      source  = "hashicorp/vault"
+      version = "{PROVIDER}"
+    }}
+  }}
+}}
+
+# The address and token come from VAULT_ADDR and VAULT_TOKEN.
+provider "vault" {{}}
+'''}
+    for kind, name in _FILES.items():
+        rs = [r for r in c.resources if r.kind == kind]
+        if rs:
+            out[name] = "\n".join(r.hcl() for r in rs)
+    if c.resources:
+        out["imports.tf"] = ("# Adopts what Vault already has into state. Delete this file after the first apply.\n\n"
+                             + "\n".join(r.import_hcl() for r in c.resources))
+    if c.secrets:
+        out["variables.tf"] = ("# Secrets Vault doesn't return. Left null, Vault keeps the one it has.\n"
+                               "# To set one, give its value and raise its version.\n\n"
+                               + "\n".join(_variables(x) for x in c.secrets))
+    out["README.md"] = _readme(c, source=source, namespace=namespace)
+    return out
+
+
+def _variables(x: Secret) -> str:
+    return f'''variable "{x.variable}" {{
+  description = {literal(x.description)}
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+}}
+
+variable "{x.variable}_version" {{
+  description = {literal(f"Raise this to write a new {x.variable}")}
+  type        = number
+  default     = null
+}}
+'''
+
+
+def _version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("lockstep")
+    except PackageNotFoundError:
+        return "dev"
+
+
+def _readme(c: Codified, *, source: str, namespace: str | None) -> str:
+    date = time.strftime("%Y-%m-%d", time.gmtime())
+    rows = "\n".join(f"| `{_FILES[k]}` | {LABELS[k]}: {n} |" for k, n in c.counts.items())
+    parts = [f'''# {source or "Vault"} as OpenTofu
+
+Generated by Lockstep {_version()} on {date}. It describes what this Vault has now, and adopts it: the first plan
+imports {len(c.resources)} object{"" if len(c.resources) == 1 else "s"} and changes nothing.
+
+| File | Holds |
+|---|---|
+{rows}
+
+## First run
+
+Needs OpenTofu or Terraform 1.11 or newer.
+
+```sh
+export VAULT_ADDR=https://vault.example.com   # and VAULT_TOKEN{", and VAULT_NAMESPACE=" + namespace if namespace else ""}
+tofu init
+tofu plan
+```
+
+Add a `backend` block first if your team keeps state somewhere shared.
+
+**Check the plan before applying.** It should say *{len(c.resources)} to import, 0 to add, 0 to change, 0 to destroy*.
+Anything else means Vault changed since {date}, or holds something Lockstep couldn't describe exactly. Once it's
+clean, run `tofu apply`, then delete `imports.tf`.
+
+Secrets engines, auth methods and Transit keys have `prevent_destroy`, because destroying one destroys what's in it.
+Audit devices have it too, because without one Vault stops logging requests.
+It only guards a block that's still there: deleting the whole block lets OpenTofu destroy the object.
+''']
+    if c.secrets:
+        parts.append("## Secrets\n\nVault doesn't return these, so they aren't here. Vault keeps the ones it has until you set "
+                     "a variable and raise its version (`variables.tf`). They're write-only: OpenTofu doesn't keep them in state.\n\n"
+                     "Set them before changing anything else on the same object: some engines want the secret again with any change.\n\n"
+                     + "\n".join(f"- `{x.variable}`: {x.description}" for x in c.secrets) + "\n")
+    parts.append("## Not included\n\n" + "".join(f"- `{x['path']}`: {x['reason']}\n" for x in c.left_out)
+                 + "- Identity entities, token roles, MFA, quota exemptions and other system settings\n")
+    if c.missing:
+        parts.append("## Couldn't be read\n\nThe token was missing these rights, so some objects aren't here:\n\n"
+                     + "\n".join(f"- {m}" for m in c.missing) + "\n")
+    return "\n".join(parts)
+
+
+def zipped(fs: dict[str, str], folder: str = "opentofu") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, body in sorted(fs.items()):
+            info = zipfile.ZipInfo(f"{folder}/{name}", date_time=time.gmtime()[:6])
+            info.external_attr = 0o100644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, body)
+    return buf.getvalue()

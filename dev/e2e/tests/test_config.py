@@ -1,5 +1,7 @@
 """The Configuration tab: two Vaults' secrets engines and auth methods compared."""
 
+import zipfile
+
 import httpx
 from playwright.sync_api import expect
 
@@ -113,3 +115,29 @@ def test_system_settings_and_audit_warning(page, sandbox, vault_a, vault_b):
     finally:
         vault_a.c.delete(f"sys/policies/password/e2e-pp-{tag}")
         vault_b.c.delete(f"sys/policies/password/e2e-pp-{tag}")
+
+
+def test_download_as_opentofu(page, sandbox, vault_a, tmp_path):
+    tag = f"e2e-tofu-{sandbox.replace('/', '')[-6:]}"
+    vault_a.c.post(f"sys/mounts/{tag}", json={"type": "kv", "options": {"version": "2"}}).raise_for_status()
+    try:
+        sign_in_userpass(page, "left", "alice", vault="Vault A")
+        sign_in_userpass(page, "right", "alice", vault="Vault B")
+        page.get_by_role("tab", name="Configuration").click()
+        panel = page.get_by_role("region", name="Download as OpenTofu")
+        panel.get_by_role("button", name="Download as OpenTofu").click()
+        for kind in ("Auth methods", "Policies", "Auth roles", "Database connections and roles", "Transit keys"):
+            panel.get_by_label(kind).uncheck()
+        panel.get_by_label("Objects to leave out").fill("pki-dev")
+        with page.expect_download() as d:
+            panel.get_by_role("button", name="Download", exact=True).click()
+        assert d.value.suggested_filename.endswith("-opentofu.zip")
+        d.value.save_as(tmp_path / "x.zip")
+        with zipfile.ZipFile(tmp_path / "x.zip") as z:
+            mounts = z.read("opentofu/mounts.tf").decode()
+            names = z.namelist()
+        assert f'"{tag}"' in mounts and "pki-dev" not in mounts
+        assert "opentofu/README.md" in names and "opentofu/policies.tf" not in names
+        expect(panel.get_by_role("status")).to_contain_text("Secrets engines:")
+    finally:
+        vault_a.c.delete(f"sys/mounts/{tag}")

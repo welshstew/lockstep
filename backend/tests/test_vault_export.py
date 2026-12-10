@@ -640,7 +640,7 @@ async def test_a_new_mount_waits_while_kv_v2_upgrades():
             return {}
 
     sec = section("", "m", [("x", {"k": "v"}, None)])
-    await vi.create_mount(Fake(), "m", sec, None, pause=0)
+    await vi.create_mount(Fake(), "m", sec, {}, pause=0)
     assert calls[0] == ("POST", "sys/mounts/m") and ("POST", "m/config") in calls
 
 

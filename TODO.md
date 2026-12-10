@@ -34,10 +34,12 @@ From [continuous-drift.md](docs/proposals/continuous-drift.md).
 - [ ] **Review an OpenTofu plan's access changes** ([opentofu-plan-review.md](docs/proposals/opentofu-plan-review.md)).
   - [x] Phase 1: `lockstep policy review --plan`, meaning only (policies and Kubernetes/JWT/AppRole roles), text/Markdown/JSON, `--fail-on`.
   - [x] Phase 2: on real secrets and who's affected (`--vault-addr`/`--mount`), SARIF, the Action's `tofu-plan` input, more resource types. Left for later: `--vault-for ALIAS=ADDR`; userpass users, LDAP groups, token roles and entities looked up in Vault as holders.
-  - [ ] Phase 3: the web UI, with the plan filtered in the browser before upload.
+  - [x] Phase 3: the web UI (Policies → Review an OpenTofu plan), with the plan filtered in the browser before upload.
 - [ ] **Lockstep alongside OpenTofu-managed Vaults** ([opentofu-state-and-codify.md](docs/proposals/opentofu-state-and-codify.md)).
   - [x] Part D: snippets without values in state (#184); the dev seed's userpass users on `vault_userpass_auth_backend_user` with a write-only password.
   - [x] Phase 1: `lockstep policy diff --tofu-state`, with *unmanaged* policies.
-  - [ ] Phase 2: ownership by pattern (`LOCKSTEP_MANAGED_BY`) and **Download as OpenTofu change** in the write reviews.
-  - [ ] Phase 3: codify mounts, auth methods and engine roles with `import` blocks (zero-change plan); `config compare --tofu-state`.
-  - [ ] Phase 4: ownership from a mounted state file; system settings in drift and codify.
+  - [x] Phase 2: ownership by pattern (`LOCKSTEP_MANAGED_BY`) and **Download as OpenTofu change** in the write reviews.
+  - [x] Phase 3, codify: mounts, auth methods, policies, roles, PKI, database and Transit with `import` blocks (`make codify-check` proves the zero-change plan).
+  - [x] Phase 3, the rest: `config compare --tofu-state` for the same types.
+  - [x] Phase 4: ownership from a mounted state file.
+  - [x] Phase 4, the rest: system settings in drift and codify.

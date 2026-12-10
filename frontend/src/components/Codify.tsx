@@ -1,0 +1,82 @@
+import { useState } from "react";
+import { api } from "../api";
+import type { CodifyResult } from "../types";
+import type { CompareSides } from "./PolicyCompare";
+
+const KINDS: [string, string][] = [
+  ["mounts", "Secrets engines"], ["auth", "Auth methods"], ["policies", "Policies"], ["roles", "Auth roles"],
+  ["pki", "PKI roles"], ["database", "Database connections and roles"], ["transit", "Transit keys"],
+  ["system", "System settings and groups"],
+];
+
+function save(base64: string, name: string) {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** One Vault's structure as OpenTofu, with import blocks that adopt it. Read-only. */
+export function Codify({ sides }: { sides: CompareSides }) {
+  const [open, setOpen] = useState(false);
+  const [side, setSide] = useState<"left" | "right">("left");
+  const [kinds, setKinds] = useState<Set<string>>(new Set(KINDS.map(([k]) => k)));
+  const [ignore, setIgnore] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ result: CodifyResult; label: string } | null>(null);
+  const available = (["left", "right"] as const).filter((s) => sides[s]);
+  const from = sides[side] ? side : available[0];
+  if (!from) return null;
+
+  async function download() {
+    const { conn_id, label } = sides[from]!;
+    setBusy(true); setError(null); setDone(null);
+    try {
+      const result = await api.configCodify(conn_id, [...kinds], ignore.split("\n").map((l) => l.trim()).filter(Boolean));
+      if (result.zip) save(result.zip, `${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "vault"}-opentofu.zip`);
+      setDone({ result, label });
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  const counts = done ? KINDS.filter(([k]) => done.result.counts[k]).map(([k, l]) => `${l}: ${done.result.counts[k]}`) : [];
+  return (
+    <section className="card codify" aria-label="Download as OpenTofu">
+      <button type="button" className="pair-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="caret">▸</span> <strong>Download as OpenTofu</strong>
+        <span className="subtle">Bring one Vault under OpenTofu or Terraform, without changing it</span>
+      </button>
+      {open && (
+        <div className="codify-body">
+          <div className="subtle">Resources with <span className="mono">import</span> blocks: the first plan imports everything and changes nothing. Needs OpenTofu or Terraform 1.11 or newer.
+            Secrets aren’t included: each one Vault doesn’t return becomes a variable.</div>
+          <label className="field inline"><span>Vault</span>
+            <select aria-label="Vault to download" value={from} onChange={(e) => setSide(e.target.value as "left" | "right")}>
+              {available.map((s) => <option key={s} value={s}>{sides[s]!.label} ({s})</option>)}
+            </select></label>
+          <div className="codify-kinds" role="group" aria-label="What to include">
+            {KINDS.map(([k, l]) => (
+              <label key={k} className="inline-check chip-like"><input type="checkbox" checked={kinds.has(k)} onChange={(e) => setKinds((old) => {
+                const n = new Set(old); if (e.target.checked) n.add(k); else n.delete(k); return n; })} /> {l}</label>
+            ))}
+          </div>
+          <label className="field"><span>Leave out <span className="subtle">(one per line, with everything under it, * allowed)</span></span>
+            <textarea className="mono" rows={3} aria-label="Objects to leave out" placeholder={"pki-dev\nauth/jwt/role/ci-*\npolicy:test-*"} value={ignore}
+                      onChange={(e) => setIgnore(e.target.value)} /></label>
+          <div className="field-row"><button type="button" className="btn primary" onClick={download} disabled={busy || !kinds.size}>
+            {busy && <span className="spinner" />} Download</button></div>
+          {error && <div className="notice error" role="alert">{error}</div>}
+          {done && (done.result.zip ? (
+            <div className="notice info" role="status">Downloaded from {done.label}. {counts.join(", ")}. <span className="mono">README.md</span> in it says how to check the plan
+              {done.result.secrets > 0 && `, and lists ${done.result.secrets} secret${done.result.secrets === 1 ? "" : "s"} Vault doesn’t return`}.</div>
+          ) : <div className="notice warn" role="status">Nothing to download: no objects match in {done.label}.</div>)}
+          {done && done.result.missing.length > 0 && <div className="notice warn">Some objects couldn’t be read, as {done.label} is missing rights: {done.result.missing.join(", ")}.</div>}
+          {done && done.result.left_out.length > 0 && (
+            <details><summary>Not included ({done.result.left_out.length})</summary>
+              <ul>{done.result.left_out.map((x) => <li key={x.path + x.reason}><span className="mono">{x.path}</span> {x.reason}</li>)}</ul></details>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

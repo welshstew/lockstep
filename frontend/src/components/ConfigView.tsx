@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { ConfigCompare, ConfigPair, PolicyProfile, VaultLicence, VaultOverview } from "../types";
 import type { CompareSides } from "./PolicyCompare";
 import { AccessApply } from "./AccessApply";
+import { Codify } from "./Codify";
 import type { AccessChanges } from "../types";
 
 type Source = "mount" | "auth" | "engine";
@@ -219,7 +220,7 @@ export function ConfigView({ sides, canApply = false }: { sides: CompareSides; c
   const filter = useMemo(() => (rows: ConfigPair[]) => rows.filter((p) => (system || !p.system) && (!onlyDiff || p.status !== "equal")
     && (!query.trim() || p.path.includes(query.trim()) || (p.type ?? "").includes(query.trim()))), [onlyDiff, system, query]);
 
-  if (!sides.left || !sides.right) return <section className="config"><div className="notice info">Connect a Vault on both sides to compare their configuration.</div></section>;
+  if (!sides.left || !sides.right) return <section className="config"><div className="notice info">Connect a Vault on both sides to compare their configuration.</div><Codify sides={sides} /></section>;
   async function run() {
     setBusy(true);
     setError(null);
@@ -236,6 +237,7 @@ export function ConfigView({ sides, canApply = false }: { sides: CompareSides; c
           <button type="button" className="btn primary" onClick={run} disabled={busy}>{busy && <span className="spinner" />} {result ? "Compare again" : "Compare configuration"}</button>
         </div>
       </div>
+      <Codify sides={sides} />
       {error && <div className="notice error" role="alert">{error}</div>}
       {result && (
         <>

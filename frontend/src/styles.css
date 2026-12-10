@@ -781,7 +781,8 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .side-summary .where { padding: 1px 6px; border-radius: 4px; background: var(--surface-2); }
 
 /* Policies: compare across Vaults */
-.policy-mode { margin-bottom: 12px; }
+.policy-mode { margin-bottom: 12px; max-width: 100%; overflow-x: auto; }
+.policy-mode button { white-space: nowrap; flex: none; }
 .field.inline { flex-direction: row; align-items: center; gap: 8px; margin: 0; }
 .profile-rules { border-top: 1px dashed var(--border); margin-top: 12px; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 .rule-group { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
@@ -805,6 +806,12 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .pair-head .pair-name { overflow-wrap: anywhere; }
 .policy-pair .keys { padding: 0 14px 12px 34px; }
 .field.inline > span { white-space: nowrap; }
+.plan-review .policies-head code { font-family: var(--mono); font-size: 12px; }
+.plan-review-summary { align-items: baseline; gap: 10px; }
+.plan-review .rule-diff td { overflow-wrap: anywhere; }
+.plan-review .policy-table.access :is(.l, .r) { color: inherit; }  /* before / after, not left / right */
+.plan-review .findings { margin-top: 12px; }
+.review-effects { margin: 8px 0; padding-left: 18px; font-size: 13px; }
 
 /* Browse */
 .browse-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -929,7 +936,7 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .pki-issue summary { cursor: pointer; }
 .pki-body { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .share-panel.bad { border-color: var(--error); }
-.open-plan { float: right; margin-top: -38px; cursor: pointer; }
+.open-plan { float: right; margin-top: 2px; cursor: pointer; }
 .tools-view { display: flex; flex-direction: column; gap: 12px; }
 .tools-view > .card[role="region"] { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
 
@@ -1017,3 +1024,9 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .vx-picks tr.off td:not(:first-child) { opacity: .5; }
 .vx-section { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin-top: 10px; }
 .vx-section > .section-head { margin-bottom: 4px; }
+
+/* Configuration: download as OpenTofu */
+.codify { padding: 8px 16px 12px; margin-bottom: 14px; }
+.codify > .pair-head { padding: 4px 0; flex-wrap: wrap; }
+.codify-body { display: grid; gap: 12px; margin-top: 12px; }
+.codify-kinds { display: flex; flex-wrap: wrap; gap: 8px; }

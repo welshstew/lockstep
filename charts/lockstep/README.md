@@ -3,7 +3,7 @@
 Deploys [Lockstep](../../README.md): compare, inspect and sync KV secrets across HashiCorp Vault clusters.
 
 ```sh
-helm upgrade --install lockstep oci://ghcr.io/welshstew/charts/lockstep --version 1.2.0 \
+helm upgrade --install lockstep oci://ghcr.io/welshstew/charts/lockstep --version 1.3.0 \
   -n lockstep --create-namespace -f my-values.yaml
 helm test lockstep -n lockstep
 ```
@@ -51,6 +51,9 @@ vaults:
 | `configProfiles` | `[]` | Shared configuration profiles for the Configuration tab: `name`, `mappings` (mount paths, `left`/`right` with `*`), `rewrites` (`find`/`replace` on the left side's values), `ignore` (paths) |
 | `policyProfiles` | `[]` | Shared policy profiles for comparing policies across Vaults: `name`, `mappings` (`left`/`right` with `*`), `rewrites` (`find`/`replace`), `ignore` |
 | `policyApply` | `on` | Write ACL policies and auth roles from the Policies tab; `off` where Terraform owns them |
+| `managedBy` | `{}` | Objects OpenTofu or Terraform manages, as key patterns: `{opentofu: ["policy:payments-*", "auth/kubernetes/role/*"]}`. Write reviews mark them. Per Vault: `vaults[].managedBy` |
+| `managedWrites` | `warn` | `block` refuses direct writes to those objects (an access plan still can). Per Vault: `vaults[].managedWrites` |
+| `managedState.configMap`, `managedState.secret` | `""` | A ConfigMap or Secret holding lists of what OpenTofu manages, made by `lockstep config managed`. Each Vault names its files: `vaults[].managedState: [prod.json]` |
 | `auditReveals` | `off` | Audit-log a `secret.reveal` event whenever a response carries secret values (who, where, key names; never values) |
 | `apiDocs` | `on` | The interactive API documentation (Swagger UI at `/api/docs`, and `/api/openapi.json`). `off` hides both |
 | `userWrite` | `off` | Create userpass users and reset their passwords from Policies › Roles (for development Vaults) |

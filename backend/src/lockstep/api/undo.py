@@ -17,6 +17,7 @@ applying stops at the first secret that isn't put back.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -25,7 +26,7 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .. import approvals, plansign, writepolicy
 from ..approvals import Approval, ApprovalsOut
@@ -33,6 +34,7 @@ from ..config import Settings, get_settings
 from ..plansign import Issuer
 from ..session import Connection, SessionData, load_session
 from ..vault import VaultError
+from ..vaultexport import join_ns
 from .connections import client_for, get_connection
 from .guard import require_writable
 from .plans import PlanVault, _describe, _matches, _vault_of
@@ -45,7 +47,7 @@ Conf = Annotated[Settings, Depends(get_settings)]
 
 FORMAT = "lockstep.undo-plan"
 VERSION = 1
-MAX_ENTRIES = 500
+MAX_ENTRIES = 10_000  # a whole Vault import in one plan
 
 
 class UndoEntry(BaseModel):
@@ -78,11 +80,19 @@ class UndoPlan(BaseModel):
 class AppliedWrite(BaseModel):
     """One applied result, as /api/sync/apply or /api/plans/apply returned it."""
     conn_id: str
+    namespace: str = ""  # relative to the connection's (a Vault import into a child namespace)
     mount: str = Field(min_length=1)
     path: str = Field(min_length=1)
     action: Literal["write", "delete"] = "write"
     old_version: int | None = None
     new_version: int | None = None
+
+    @field_validator("namespace")
+    @classmethod
+    def _segments(cls, v: str) -> str:
+        if writepolicy.bad_segments(v):
+            raise ValueError(f"{v!r} has an empty, . or .. segment")
+        return v.strip("/")
 
 
 class CreateRequest(BaseModel):
@@ -186,21 +196,51 @@ def _connection_for(e: UndoEntry, conns: list[Connection], settings: Settings) -
     for c in conns:
         if _matches(c, e.vault, settings):
             return c
+    # A connection also reaches the namespaces below its own (a Vault import writes there)
+    want = (e.vault.namespace or "").strip("/")
+    for c in conns:
+        own = (c.namespace or "").strip("/")
+        inside = c.model_copy(update={"namespace": want})
+        if (not own or want.startswith(own + "/")) and _matches(inside, e.vault, settings):
+            return inside
     raise HTTPException(409, detail={"message": f"This undo plan writes to {_describe(e.vault)}: sign in to it on one side first."})
+
+
+class _Clients:
+    """One client per Vault and namespace for a whole plan, not one per secret."""
+
+    def __init__(self, conns: list[Connection], settings: Settings):
+        self._conns, self._settings = conns, settings
+        self._open: dict[str, tuple[Connection, Any]] = {}
+        self._stack = contextlib.AsyncExitStack()
+
+    async def __aenter__(self):
+        await self._stack.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self._stack.__aexit__(*exc)
+
+    async def get(self, e: UndoEntry) -> tuple[Connection, Any]:
+        key = _vault_key(e)
+        if key not in self._open:
+            conn = _connection_for(e, self._conns, self._settings)
+            self._open[key] = conn, await self._stack.enter_async_context(client_for(conn, self._settings))
+        return self._open[key]
 
 
 async def _check(plan: UndoPlan, conns: list[Connection], settings: Settings) -> list[EntryCheck]:
     out = []
-    for e in plan.entries:
-        conn = _connection_for(e, conns, settings)
-        async with client_for(conn, settings) as v:
+    async with _Clients(conns, settings) as clients:
+        for e in plan.entries:
+            conn, v = await clients.get(e)
             try:
                 status, why = await _state(v, e)
             except VaultError as err:
                 status, why = ("denied" if err.denied else "error"), err.message
-        if status == "ready" and (refused := writepolicy.refusal(settings, conn, f"{e.vault.mount}/{e.path}")):
-            status, why = "denied", refused
-        out.append(EntryCheck(target=_where(e), action=e.action, status=status, message=why))  # type: ignore[arg-type]
+            if status == "ready" and (refused := writepolicy.refusal(settings, conn, f"{e.vault.mount}/{e.path}")):
+                status, why = "denied", refused
+            out.append(EntryCheck(target=_where(e), action=e.action, status=status, message=why))  # type: ignore[arg-type]
     return out
 
 
@@ -236,6 +276,7 @@ async def create(body: CreateRequest, session: Sess, settings: Conf):
     entries: list[UndoEntry] = []
     for w in body.writes:
         conn = get_connection(session, w.conn_id)
+        conn = conn.model_copy(update={"namespace": join_ns(conn.namespace, w.namespace)})
         vault, preset = _vault_of(conn, settings)
         pv = PlanVault(vault=vault, preset=preset, namespace=conn.namespace or None, mount=w.mount.strip("/"),
                        identity=conn.display_name or conn.auth_method, entity_id=conn.entity_id, accessor=conn.accessor)
@@ -252,7 +293,7 @@ async def create(body: CreateRequest, session: Sess, settings: Conf):
     plan = UndoPlan(id=str(uuid.uuid4()), created_at=plansign.now_iso(), undoes=body.undoes, entries=entries,
                     created_by=entries[0].vault.identity, created_by_entity=entries[0].vault.entity_id,
                     **plansign.validity(settings))
-    conns = [get_connection(session, w.conn_id) for w in body.writes]
+    conns = [get_connection(session, c) for c in dict.fromkeys(w.conn_id for w in body.writes)]
     problems = [f"{c.target}: {c.message}" for c in await _check(plan, conns, settings) if c.status != "ready"]
     if problems:
         raise HTTPException(409, detail={"message": "Some of these can't be undone: " + " | ".join(problems)})
@@ -306,13 +347,13 @@ async def apply(body: ApplyRequest, session: Sess, settings: Conf):
     approvals.require("undo", _approvals(plan, conns, settings))
     results: list[EntryCheck] = []
     stopped = False
-    for e in plan.entries:  # one at a time, stopping at the first that isn't put back
-        res = EntryCheck(target=_where(e), action=e.action, status="skipped",
-                         message="Not attempted: an earlier secret wasn't put back.")
-        if not stopped:
-            conn = _connection_for(e, conns, settings)
-            res.status, res.message = "error", ""
-            async with client_for(conn, settings) as v:
+    async with _Clients(conns, settings) as clients:
+        for e in plan.entries:  # one at a time, stopping at the first that isn't put back
+            res = EntryCheck(target=_where(e), action=e.action, status="skipped",
+                             message="Not attempted: an earlier secret wasn't put back.")
+            if not stopped:
+                conn, v = await clients.get(e)
+                res.status, res.message = "error", ""
                 try:
                     state, why = await _state(v, e)  # again, just before writing
                     if state != "ready":
@@ -335,9 +376,9 @@ async def apply(body: ApplyRequest, session: Sess, settings: Conf):
                         res.status, res.message = "stale", "Changed while undoing; nothing written."
                     else:
                         res.status, res.message = ("denied" if err.denied else "error"), err.message
-            _audit(conn, plan, e, res)
-            stopped = res.status != "applied"
-        results.append(res)
+                _audit(conn, plan, e, res)
+                stopped = res.status != "applied"
+            results.append(res)
     done = sum(r.status == "applied" for r in results)
     if not stopped:
         return ApplyOut(plan_id=plan.id, outcome="applied", entries=results,
@@ -354,7 +395,7 @@ def _audit(conn: Connection, plan: UndoPlan, e: UndoEntry, res: EntryCheck) -> N
         "undo_plan": plan.id, "undoes": plan.undoes, "action": e.action,
         "actor": {"identity": conn.display_name, "auth": conn.auth_method, "entity_id": conn.entity_id,
                   "accessor": conn.accessor},
-        "target": {"vault": conn.name, "url": conn.url, "mount": e.vault.mount, "path": e.path,
+        "target": {"vault": conn.name, "url": conn.url, "namespace": conn.namespace, "mount": e.vault.mount, "path": e.path,
                    "from_version": e.current_version, "restored_version": e.restore_version,
                    "new_version": res.new_version},
         "message": res.message,

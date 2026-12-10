@@ -43,6 +43,9 @@ vaults: []
 #    allowDestroy: false             # no Destroy here, whatever allowDestroy says
 #    approvals: 1                    # changes here only through plans someone else approved (up to 5 people)
 #    approverPolicies: [lockstep-approver]  # only someone holding one of these Vault policies here may approve
+#    managedBy: {opentofu: ["policy:payments-*"]}  # objects OpenTofu manages here
+#    managedState: [prod.json]       # files of managedState (below) listing what OpenTofu manages here
+#    managedWrites: block            # refuse direct writes to them, whatever managedWrites says
 #    exportMode: any                 # plain exports allowed from this Vault
 
 allowCustomConnections: false       # let users type any Vault address (SSRF risk; see docs)
@@ -65,6 +68,16 @@ allowDestroy: true
 readOnly: false
 # Write ACL policies and auth roles from the Policies tab: on | off (off where Terraform owns them)
 policyApply: "on"
+# Objects OpenTofu or Terraform manages, as key patterns. Writing one from Lockstep warns that the next
+# apply reverts it; "block" refuses it, unless it's from an access plan. (docs: configuration.md)
+managedBy: {}
+#  opentofu: ["policy:payments-*", "auth/kubernetes/role/*", "sys/mounts/pki*"]
+managedWrites: warn
+# A ConfigMap or Secret you create, holding lists of what OpenTofu manages (`lockstep config managed`).
+# Each Vault names its files in vaults[].managedState. Changes are picked up without a restart.
+managedState:
+  configMap: ""
+  secret: ""                        # or this: needed for `tofu show -json` state, which holds secrets
 # Create userpass users and reset their passwords (Policies › Roles): on | off. Meant for dev Vaults
 userWrite: "off"
 auditReveals: "off"                 # audit-log a secret.reveal event when values are shown (names only)

@@ -52,8 +52,8 @@ class PolicyReview(BaseModel):
     created: bool
     deleted: bool
     rules: list[dict[str, Any]]  # paths whose capabilities change (compare_texts rules)
-    granted_by: list[str] = []
-    secrets: list[SecretEffect] = []  # with a Vault: what the change does on real secrets  # with a Vault: the roles and groups that hold it, in Vault and in the plan
+    granted_by: list[str] = []  # with a Vault: the roles and groups that hold it, in Vault and in the plan
+    secrets: list[SecretEffect] = []  # with a Vault: what the change does on real secrets
 
 
 class RoleReview(BaseModel):
@@ -102,12 +102,12 @@ def _rule_effect(old: set[str], new: set[str]) -> tuple[bool, bool]:
 
 def _glob(path: str) -> re.Pattern:
     """A policy path as Vault matches it: `+` is one segment, a trailing `*` any suffix."""
-    pattern = re.escape(path.removesuffix("*")).replace(r"\+", "[^/]+")
+    pattern = "/".join("[^/]+" if seg == "+" else re.escape(seg) for seg in path.removesuffix("*").split("/"))
     return re.compile(pattern + (".*" if path.endswith("*") else ""))
 
 
 def _sample(path: str) -> str:
-    return path.removesuffix("*").replace("+", "x")
+    return "/".join("x" if seg == "+" else seg for seg in path.removesuffix("*").split("/"))
 
 
 def _overlaps(a: str, b: str) -> bool:

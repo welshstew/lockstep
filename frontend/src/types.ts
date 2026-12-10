@@ -738,6 +738,42 @@ export interface AccessCompareResult {
   right: { mount: string; prefix: string; missing: string[]; denied: string[]; truncated: boolean };
 }
 
+export type AccessKind = "widens" | "narrows" | "mixed" | "formatting" | "unknown";
+
+/** One policy an OpenTofu plan changes. */
+export interface PolicyReview {
+  address: string;
+  name: string;
+  namespace: string | null;
+  actions: string[];
+  kind: AccessKind;
+  created: boolean;
+  deleted: boolean;
+  rules: PolicyRuleDiff[];
+  granted_by: string[];
+  secrets: { mount: string; column: PolicyColumn; label: string; gained: number; lost: number; examples: string[]; at_least: boolean }[];
+}
+
+/** One role, group or auth method an OpenTofu plan changes. */
+export interface RoleReview {
+  address: string;
+  key: string;
+  role_kind: string;
+  actions: string[];
+  kind: AccessKind;
+  fields: { field: string; label: string; before: unknown; after: unknown }[];
+  findings: { level: "error" | "warn" | "info"; message: string }[];
+}
+
+export interface PlanReviewResult {
+  tool_version: string;
+  policies: PolicyReview[];
+  roles: RoleReview[];
+  findings: string[];
+  notes: string[];
+  vault: { addr: string; namespace: string | null; product: string; version: string | null; notes: string[]; holders_complete: boolean } | null;
+}
+
 // --------------------------------------------------------------------------- browse
 
 export interface BrowseEntry {
@@ -854,6 +890,7 @@ export interface AccessItem {
   status: "ready" | "noop" | "denied" | "invalid" | "conflict" | "applied" | "error";
   problems: string[];
   warnings: string[];
+  managed_by: "OpenTofu" | "Terraform" | null;
 }
 export interface AccessChanges {
   conn_id: string;
@@ -1050,4 +1087,13 @@ export interface VaultImportRequest {
   rules: ImportRules;
   create_mounts: boolean;
   delete_missing: boolean;
+}
+
+/** One Vault's structure as OpenTofu: a zip (base64), and what's in it */
+export interface CodifyResult {
+  zip: string | null;
+  counts: Record<string, number>;
+  left_out: { path: string; reason: string }[];
+  missing: string[];
+  secrets: number;
 }
