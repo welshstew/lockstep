@@ -108,6 +108,22 @@
           "description": "The secret's keys and values (not with keep)",
           "title": "Data"
         },
+        "custom_metadata": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The secret's KV v2 custom metadata (labels); only in a Vault export's mount sections",
+          "title": "Custom Metadata"
+        },
         "keep": {
           "default": false,
           "description": "Leave the target's secret at this path as it is, with no data: it's neither written nor deleted, even when an import deletes what isn't in the file",

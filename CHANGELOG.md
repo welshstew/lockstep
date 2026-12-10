@@ -5,6 +5,21 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-10
+
+Lockstep now moves a Vault's KV secrets wholesale. A **Vault export** puts many KV mounts, optionally across child namespaces, in one encrypted file, with each secret's custom metadata and each mount's settings. Importing it previews mount by mount, maps mounts and namespaces, and can create missing KV v2 mounts: from the command line or the Export & import tab. It's for seeding a new cluster, migrating between Vault and OpenBao (including from a Vault without namespaces into a namespace), or rebuilding a dev Vault; for disaster recovery, Raft snapshots remain the tool.
+
+**Upgrading from 1.1:** nothing to change. Lockstep now refuses to write a path with an empty, `.` or `..` segment (see Security). Audit lines for writes gain `target.namespace`.
+
+### Added
+- **Vault exports (command line):** `lockstep export --all-mounts` (or mount wildcards, `--exclude-mount`, `--namespaces`) writes many KV mounts in one encrypted file, with each secret's custom metadata and each mount's KV settings; `lockstep import` previews it by mount, maps mounts and namespaces, and `--create-mounts` creates missing KV v2 mounts. It never creates namespaces or writes KV v1. See [Vault exports](docs/cli.md#vault-exports).
+- **Vault exports (web UI):** on the Export & import tab, **Many mounts (a Vault export)** exports with mount globs, mounts to leave out and child namespaces, with progress per mount. Opening a Vault export under **Import into a Vault** shows a table of its mounts (import or not, into which namespace and mount), **Create missing mounts**, a preview grouped by mount and one confirmation. The server's export mode and protection rules, preset write rules, approvals and audit apply as for single mounts; Lockstep doesn't create mounts on a Vault whose access changes only through approved plans. See [Vault exports](docs/usage.md#vault-exports).
+- **Audit:** `"event": "vault-export"` (with the mounts' names), `"event": "mount.create"` and `"event": "kv.metadata"` (label names only, never values).
+- **JSON Schema** for Vault exports: `lockstep schema vault-export`, published as `lockstep-vault-export-v1.json`.
+
+### Security
+- **Paths with an empty, `.` or `..` segment are refused for every write** (sync, imports, Vault imports), with or without a preset. HTTP clients and Vault normalise those segments away, so `dev/../prod` could pass a preset's `dev/**` write rule and write to `prod`.
+
 ## [1.1.0] - 2026-12-09
 
 Lockstep now reviews OpenTofu and Terraform changes to Vault before they're applied. `lockstep policy review --plan` says what a plan does to access, and with a Vault it says which real secrets change and who holds each policy. The GitHub Action posts that review on the pull request. `lockstep policy diff --tofu-state` finds the policies in Vault that no state manages.

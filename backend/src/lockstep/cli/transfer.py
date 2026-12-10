@@ -34,13 +34,24 @@ PASSPHRASE_ENV = "LOCKSTEP_EXPORT_PASSPHRASE"
 
 
 def add_parsers(sub) -> None:
-    e = sub.add_parser("export", help="export a KV v2 mount (or prefix) with its values to a file",
+    e = sub.add_parser("export", help="export a KV mount (a mount export), or many (a Vault export), with values",
                        description="Export every secret under a mount (and prefix), with values and versions, to "
-                                   "a JSON file. It's encrypted with a one-time key, printed once (or written to "
-                                   "--key-file), unless you choose a passphrase (--passphrase), age public keys "
-                                   "(--recipient, --recipients-file) or --no-encrypt.")
-    e.add_argument("--mount", required=True, help="KV v2 mount")
-    e.add_argument("--prefix", default="", help="only export under this path")
+                                   "a JSON file: a mount export. With --all-mounts, a --mount wildcard, "
+                                   "--exclude-mount or --namespaces, it's a Vault export: every chosen KV mount in "
+                                   "one file, with each secret's custom metadata and each mount's KV settings. "
+                                   "It's encrypted with a one-time key, printed once (or written to --key-file), "
+                                   "unless you choose a passphrase (--passphrase), age public keys (--recipient, "
+                                   "--recipients-file) or --no-encrypt.")
+    e.add_argument("--mount", metavar="MOUNT|GLOB", action="append", default=[],
+                   help="the KV mount; a wildcard, or repeating it, makes a Vault export")
+    e.add_argument("--all-mounts", action="store_true", help="a Vault export of every KV mount the token can list")
+    e.add_argument("--exclude-mount", metavar="GLOB", action="append", default=[],
+                   help="leave these mounts out of a Vault export (repeatable)")
+    e.add_argument("--namespaces", action="store_true",
+                   help="a Vault export that also walks every child namespace (Vault Enterprise, OpenBao)")
+    e.add_argument("--max-secrets", metavar="N", type=int,
+                   help="stop each mount at N secrets (default LOCKSTEP_MAX_TREE_SECRETS, 5000)")
+    e.add_argument("--prefix", default="", help="only export under this path (a mount export only)")
     _rule_args(e)
     e.add_argument("--profile", metavar="FILE|NAME", help="take ignore rules from a comparison profile")
     e.add_argument("--profile-name", metavar="NAME", help="which profile, when the --profile file holds several")
@@ -64,8 +75,18 @@ def add_parsers(sub) -> None:
                                    f"An encrypted file's key comes from --key-file, ${KEY_ENV}, or a prompt.")
     i.add_argument("file", help="the export file; or `vault kv get -format=json` output: one file, a JSON object of "
                                 "path: output, or a folder of such files (paths from the file names)")
-    i.add_argument("--mount", required=True, help="KV v2 mount to import into")
-    i.add_argument("--prefix", default="", help="import under this path")
+    i.add_argument("--mount", help="KV v2 mount to import a mount export into (a Vault export names its own)")
+    i.add_argument("--prefix", default="", help="import under this path (a mount export only)")
+    i.add_argument("--only-mount", metavar="GLOB", action="append", default=[],
+                   help="Vault export: import only these mounts (repeatable)")
+    i.add_argument("--map-mount", metavar="OLD=NEW", action="append", default=[],
+                   help="Vault export: import mount OLD into mount NEW (repeatable)")
+    i.add_argument("--map-namespace", metavar="OLD=NEW", action="append", default=[],
+                   help="Vault export: import namespace OLD's mounts into namespace NEW (relative; repeatable)")
+    i.add_argument("--create-mounts", action="store_true",
+                   help="Vault export: create missing mounts, as KV v2 with the exported description and settings")
+    i.add_argument("--max-secrets", metavar="N", type=int,
+                   help="the most secrets per target mount to list for --delete-missing (default 5000)")
     i.add_argument("--key-file", metavar="FILE",
                    help="the export key, the passphrase, or an age identity file, whichever the file needs "
                         f"(default: ${KEY_ENV}, ${PASSPHRASE_ENV} for a passphrase, or ask)")
@@ -123,8 +144,24 @@ def _vault(args):
 # --------------------------------------------------------------------------- export
 
 
+def is_vault_export(args) -> bool:
+    """A Vault export unless the command names exactly one mount, literally, and nothing else
+    that only a Vault export has."""
+    return not (len(args.mount) == 1 and not any(c in args.mount[0] for c in "*?[")
+                and not (args.all_mounts or args.exclude_mount or args.namespaces))
+
+
 async def run_export(args, load_profile) -> int:
+    if bool(args.mount) == bool(args.all_mounts):
+        raise CliError("Give --mount or --all-mounts (one of them).")
+    vault_export = is_vault_export(args)
+    if vault_export and args.prefix.strip("/"):
+        raise CliError("--prefix applies to one mount: it can't be used with a Vault export.")
     settings = cli_settings(args)
+    if args.max_secrets is not None:
+        if args.max_secrets < 1:
+            raise CliError("--max-secrets must be at least 1.")
+        settings = settings.model_copy(update={"max_tree_secrets": args.max_secrets})
     rules = ex.ExportRules(ignore_paths=list(args.ignore_path), ignore_keys=_ignore_keys(args.ignore_key))
     if args.profile:
         _, prof_rules = load_profile(args.profile, settings, args.profile_name)
@@ -132,6 +169,9 @@ async def run_export(args, load_profile) -> int:
             rules.ignore_paths += prof_rules.ignore_paths
             rules.ignore_keys += prof_rules.ignore_keys
     recipients, passphrase = _export_protection(args)
+    if vault_export:
+        return await _export_vault(args, settings, rules, recipients, passphrase)
+    args.mount = args.mount[0]
     t = _vault(args)
     to_stdout = args.output == "-"
     out = _Output(args.output) if args.no_encrypt else None  # a plain export goes straight to the file
@@ -197,6 +237,114 @@ async def run_export(args, load_profile) -> int:
         else:
             print(f"Key (shown once, keep it apart from the file): {key}", file=sys.stderr)
     return 0
+
+
+def _seal(packed: ex.Packed, recipients: list[str], passphrase: str | None,
+          envelope: type[ex.EncryptedExport] | None = None) -> tuple[dict, str | None]:
+    """The encrypted file's JSON, and the one-time key when there is one."""
+    try:
+        if recipients:
+            return ex.seal_age(packed, recipients, envelope).dump(), None
+        if passphrase is not None:
+            return ex.seal_passphrase(packed, passphrase, envelope).dump(), None
+        env, key = ex.seal_key(packed, envelope)
+        return env.dump(), key
+    except ex.ExportError as e:
+        raise CliError(str(e)) from e
+
+
+def _save(args, data: dict, key: str | None, log) -> None:
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if args.output == "-":
+        sys.stdout.write(text)
+    else:
+        _write_private(Path(args.output), text)
+    _show_key(args, key, log)
+
+
+def _show_key(args, key: str | None, log) -> None:
+    if not key:
+        return
+    if args.key_file:
+        _write_private(Path(args.key_file), key + "\n")
+        print(f"Key written to {args.key_file}. Keep it apart from the export.", file=log)
+    else:
+        print(f"Key (shown once, keep it apart from the file): {key}", file=sys.stderr)
+
+
+async def _export_vault(args, settings, rules: ex.ExportRules, recipients: list[str], passphrase: str | None) -> int:
+    """A Vault export: every chosen KV mount, optionally across child namespaces, in one file."""
+    from contextlib import asynccontextmanager
+
+    from .. import vaultexport as vx
+    t = _vault(args)
+    to_stdout = args.output == "-"
+    log = sys.stderr if to_stdout else sys.stdout
+    out = _Output(args.output) if args.no_encrypt else None
+    packer = None if args.no_encrypt else ex.Packer()
+    conn = await connect(t, settings, default_name(t.addr))
+
+    @asynccontextmanager
+    async def client(rel: str):
+        c = conn.model_copy(update={"namespace": vx.join_ns(conn.namespace, rel)})
+        async with client_for(c, settings) as v:
+            yield v
+
+    try:
+        try:
+            built = await vx.stream_vault(client, include=[] if args.all_mounts else args.mount,
+                                          exclude=args.exclude_mount, namespaces=args.namespaces, rules=rules,
+                                          write=out.write if out else packer.write,
+                                          max_secrets=settings.max_tree_secrets, tool=f"lockstep {_ver()}",
+                                          vault=conn.name, url=t.addr, namespace=t.namespace,
+                                          identity=conn.display_name)
+        except VaultError as e:
+            raise CliError(f"Export failed: {e}") from e
+    except BaseException:
+        if out:
+            out.abandon()
+        raise
+    finally:
+        await revoke(conn, settings)
+
+    key = None
+    if out:
+        await out.write(b"\n")
+        out.close()
+    else:
+        data, key = _seal(packer.done_header(built.created_at, built.header), recipients, passphrase,
+                          vx.EncryptedVaultExport)
+        _save(args, data, key, log)
+        key = None  # already shown
+    h = built.header
+    n_keys = sum(s.built.keys for s in built.sections)
+    spaces = f" in {_count(h.namespaces, 'namespace')}" if args.namespaces else ""
+    print(f"Exported {_count(h.secrets, 'secret')} ({n_keys} keys) from {_count(h.mounts, 'mount')}{spaces} of "
+          f"{t.addr}{'' if to_stdout else f' to {args.output}'}{_protection(args, recipients, passphrase)}.", file=log)
+    if args.no_encrypt:
+        print(f"Warning: this file holds {_count(h.secrets, 'secret')} from {_count(h.mounts, 'mount')} in plain text.",
+              file=log)
+    problems = False
+    for s in built.sections:
+        where = "/".join(p for p in (s.namespace, s.mount) if p)
+        sk = s.built.skipped
+        if sk.ignored_paths or sk.ignored_keys:
+            print(f"  {where}: left out by the rules: {sk.ignored_paths} secret(s), {sk.ignored_keys} key(s).", file=log)
+        for label, items in (("unreadable", sk.unreadable), ("deleted (latest version)", sk.deleted),
+                             ("folders you can't list", sk.denied_folders)):
+            if items:
+                print(f"  {where}: not exported, {label}: {', '.join(items)}", file=log)
+        if sk.truncated:
+            print(f"  {where}: cut off at {_count(settings.max_tree_secrets, 'secret')} (--max-secrets).", file=log)
+        problems |= bool(sk.unreadable or sk.denied_folders or sk.truncated)
+    if built.denied.mounts:
+        print(f"Denied mounts: {', '.join(built.denied.mounts)}", file=log)
+    if built.denied.namespaces:
+        print(f"Denied namespaces: {', '.join(built.denied.namespaces)}", file=log)
+    if built.settings_unread:
+        print("Settings couldn't be read (created with Vault's defaults on import): "
+              f"{', '.join(built.settings_unread)}", file=log)
+    return 1 if problems or built.denied.mounts or built.denied.namespaces else 0
 
 
 def _export_protection(args) -> tuple[list[str], str | None]:
@@ -346,6 +494,13 @@ def _load_source(args) -> ex.ExportDoc:
             raise CliError(f"{src} has no .json files.")
         return _from_kv_get(files, src.name)
     raw = _read_json(src)
+    from .. import vaultexport as vx
+    if vx.is_vault_export(raw):
+        encrypted = raw.get("format") == vx.ENCRYPTED_FORMAT
+        try:
+            return vx.load_any(raw, _key(args, raw.get("scheme", "key")) if encrypted else None)
+        except ex.ExportError as e:
+            raise CliError(f"{args.file}: {e}") from e
     if not (isinstance(raw, dict) and str(raw.get("format", "")).startswith(ex.FORMAT)):
         return _from_kv_get([(src.name, raw)], src.name)
     encrypted = raw.get("format") == ex.ENCRYPTED_FORMAT
@@ -367,21 +522,32 @@ def _from_kv_get(files: list[tuple[str, Any]], name: str) -> ex.ExportDoc:
 
 
 async def run_import(args) -> int:
+    from .. import vaultexport as vx
     doc = _load_source(args)
+    settings = cli_settings(args)
+    if args.max_secrets is not None:
+        if args.max_secrets < 1:
+            raise CliError("--max-secrets must be at least 1.")
+        settings = settings.model_copy(update={"max_tree_secrets": args.max_secrets})
+    if isinstance(doc, vx.VaultExportDoc):
+        if args.mount:
+            raise CliError("A Vault export names its own mounts: use --map-mount OLD=NEW.")
+        if args.prefix.strip("/"):
+            raise CliError("--prefix applies to one mount: it can't be used with a Vault export.")
+        _audit_log(args)
+        from .vaultimport import run_vault_import
+        return await run_vault_import(args, doc, settings, _vault(args), _load_rules, _print_plans)
+    if not args.mount:
+        raise CliError("--mount is needed to import a mount export.")
+    used = [f for f, on in (("--only-mount", args.only_mount), ("--map-mount", args.map_mount),
+                            ("--map-namespace", args.map_namespace), ("--create-mounts", args.create_mounts)) if on]
+    if used:
+        raise CliError(f"{', '.join(used)}: only for a Vault export.")
     rules = _load_rules(args)
     prep = ex.prepare(doc, rules)
     if not (args.yes or args.dry_run) and not sys.stdin.isatty():
         raise CliError("Not running in a terminal, so I can't ask before writing: add --yes or --dry-run.")
-    if args.audit_log:
-        import logging
-        h = logging.FileHandler(args.audit_log)
-        h.setFormatter(logging.Formatter("%(message)s"))
-        log = logging.getLogger("lockstep.audit")
-        log.addHandler(h)
-        log.setLevel(logging.INFO)
-        log.propagate = False
-
-    settings = cli_settings(args)
+    _audit_log(args)
     t = _vault(args)
     conn = await connect(t, settings, default_name(t.addr))
     try:
@@ -423,6 +589,17 @@ async def run_import(args) -> int:
     return 0 if s["applied"] == len(changes) and all(p.status in ("ready", "noop") for p in plans) else 1
 
 
+def _audit_log(args) -> None:
+    if args.audit_log:
+        import logging
+        h = logging.FileHandler(args.audit_log)
+        h.setFormatter(logging.Formatter("%(message)s"))
+        log = logging.getLogger("lockstep.audit")
+        log.addHandler(h)
+        log.setLevel(logging.INFO)
+        log.propagate = False
+
+
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}{'s' if n != 1 else ''}"
 
@@ -443,8 +620,20 @@ def _print_preview(prep: ex.Prepared, plans, warnings: list[str], doc: ex.Export
         print(f"  skipped   {path}: {msg}")
     for w in warnings:
         print(f"  warning   {w}")
-    width = max((len(p.path) for p in plans), default=0)
     print()
+    _print_plans(plans, args)
+    writes = [p for p in plans if p.action == "write"]
+    ready = sum(p.status == "ready" for p in writes)
+    noop = sum(p.status == "noop" for p in writes)
+    dels = sum(p.status == "ready" for p in plans if p.action == "delete")
+    blocked = sum(p.status not in ("ready", "noop") for p in plans)
+    print(f"\n{ready} to write, {noop} already the same" + (f", {dels} to delete" if args.delete_missing else "")
+          + (f", {blocked} can't be done" if blocked else "") + ".")
+
+
+def _print_plans(plans, args) -> None:
+    """A line per write or delete (and the values with --show-values)."""
+    width = max((len(p.path) for p in plans), default=0)
     for p in plans:
         changed = [k for k in p.keys if k.action != "unchanged"]
         if p.status == "noop":
@@ -463,10 +652,3 @@ def _print_preview(prep: ex.Prepared, plans, warnings: list[str], doc: ex.Export
                     continue
                 old = "" if k.action == "add" else f"{json.dumps(k.target_value)} -> "
                 print(f"            {k.key}: {old}{json.dumps(k.source_value)}")
-    writes = [p for p in plans if p.action == "write"]
-    ready = sum(p.status == "ready" for p in writes)
-    noop = sum(p.status == "noop" for p in writes)
-    dels = sum(p.status == "ready" for p in plans if p.action == "delete")
-    blocked = sum(p.status not in ("ready", "noop") for p in plans)
-    print(f"\n{ready} to write, {noop} already the same" + (f", {dels} to delete" if args.delete_missing else "")
-          + (f", {blocked} can't be done" if blocked else "") + ".")

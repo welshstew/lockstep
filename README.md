@@ -37,6 +37,7 @@ Compare **KV v2 secrets engines** across HashiCorp Vault clusters, or across two
 - **Build policies without the confusing parts.** Write "who can do what, where" and get the right KV v2 paths, or let Lockstep suggest policies from your `<app>/<env>/…` layout (or your own pattern). Preview them on real secrets, then hand an admin a zip with HCL, an `apply.sh` that diffs first, and optional Terraform or OpenTofu.
 - **Auth roles.** Kubernetes, JWT/OIDC and AppRole roles in plain terms (AppRole secret IDs issued wrapped in a single-use token): what a role's policies allow on real secrets, risky settings flagged, which roles grant a policy, roles compared across Vaults, and new ones built from GitLab CI, GitHub Actions or Kubernetes templates for the admin bundle.
 - **Compare policies across Vaults.** Every ACL policy on two clusters compared by meaning, not text, with name mappings (`*-dev` ⇄ `*-prod`) and path rewrites from policy profiles, and what a pair allows on each side's mount. `lockstep policy compare` catches access drift in CI.
+- **Move a whole Vault's KV secrets.** A Vault export puts many KV mounts, optionally across namespaces, in one encrypted file with labels and mount settings; the import previews by mount, maps mounts and namespaces and creates missing KV v2 mounts. From the command line or the web UI, between Vault and OpenBao in either direction.
 - **Review OpenTofu and Terraform plans.** `lockstep policy review --plan` says what a plan's changes to policies, auth roles, groups and auth methods do to access (widens, narrows, mixed), and with a Vault which real secrets change and who holds each policy. Text, Markdown, JSON or SARIF, with `--fail-on` for CI; the GitHub Action posts it on the pull request. `lockstep policy diff --tofu-state` finds policies no state manages.
 - **Value tools.** Each value is identified by its content: base64, PEM, DER, **X.509 certificates and chains** (validated link by link), **PKCS#12**, **JKS / JCEKS** keystores, keys, CSRs, images, ZIP/JAR, PDF… Inspect one or both sides, compare certificates field by field, preview images, download files.
 - **Last-updated metadata.** When each secret was written and when each key last changed (worked out from KV v2 versions), never part of the comparison.
@@ -81,16 +82,16 @@ This starts two dev-mode Vaults filled with demo data, Dex as an OIDC provider, 
 ## Deploy
 
 ```sh
-helm upgrade --install lockstep oci://ghcr.io/welshstew/charts/lockstep --version 1.1.0 \
+helm upgrade --install lockstep oci://ghcr.io/welshstew/charts/lockstep --version 1.2.0 \
   -n lockstep --create-namespace -f my-values.yaml
 ```
 
-Or run the container anywhere: `ghcr.io/welshstew/lockstep:1.1.0` (amd64 and arm64, signed with cosign, with an SBOM and build provenance; see [releases](https://github.com/welshstew/lockstep/releases)).
+Or run the container anywhere: `ghcr.io/welshstew/lockstep:1.2.0` (amd64 and arm64, signed with cosign, with an SBOM and build provenance; see [releases](https://github.com/welshstew/lockstep/releases)).
 
 For the command line, install from GitHub (it isn't on PyPI yet) or use the same image with `--entrypoint lockstep`. See [Command line: install](docs/cli.md#install):
 
 ```sh
-pipx install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
 ```
 
 A hardened chart: non-root, read-only filesystem, a session key kept across upgrades, optional Ingress, NetworkPolicy and Kubernetes auth. See [Deploying on Kubernetes](docs/kubernetes.md) and the [chart README](charts/lockstep/README.md).

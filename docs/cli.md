@@ -28,7 +28,7 @@ With [pipx](https://pipx.pypa.io/), which installs the CLI into its own virtual 
 
 ```sh
 # a release (recommended); the CLI is in v0.2.0 and later
-pipx install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
 
 # or the latest code on main
 pipx install "git+https://github.com/welshstew/lockstep#subdirectory=backend"
@@ -39,7 +39,7 @@ lockstep --version
 [uv](https://docs.astral.sh/uv/) works the same way:
 
 ```sh
-uv tool install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
+uv tool install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
 ```
 
 To move to another release, run the same command with the new tag and `--force` (`pipx install --force ...`, `uv tool install --force ...`). To remove the CLI, run `pipx uninstall lockstep` or `uv tool uninstall lockstep`.
@@ -48,7 +48,7 @@ If you'd rather use a plain virtual environment:
 
 ```sh
 python3 -m venv ~/.venvs/lockstep
-~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
+~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
 ~/.venvs/lockstep/bin/lockstep --help
 ```
 
@@ -62,7 +62,7 @@ Every release image (`ghcr.io/welshstew/lockstep`, v0.2.0 and later, for amd64 a
 docker run --rm -it --entrypoint lockstep \
   -e VAULT_ADDR -e VAULT_TOKEN \
   -v "$PWD:/work" -w /work \
-  ghcr.io/welshstew/lockstep:1.1.0 \
+  ghcr.io/welshstew/lockstep:1.2.0 \
   compare --mount app-config -o report.yaml
 ```
 
@@ -80,7 +80,7 @@ A shell alias makes the image feel like an installed command:
 
 ```sh
 alias lockstep='docker run --rm -it --entrypoint lockstep -e VAULT_ADDR -e VAULT_TOKEN -e VAULT_NAMESPACE \
-  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.1.0'
+  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.2.0'
 ```
 
 ## Logging in
@@ -416,7 +416,36 @@ lockstep import payments.json --vault-addr https://vault-test --mount app-config
 - **`--delete-missing`:** make the target match the file. Imported secrets are written with only the file's keys (the preview shows other keys as `(remove)`), and secrets under `--prefix` that aren't in the file are soft-deleted (`delete` in the preview; `vault kv undelete` restores them). Entries with `"keep": true` and no data are left alone. See [deleting what isn't in the file](usage.md#deleting-what-isnt-in-the-file).
 - **Exit codes:** 0 done (or nothing to do), 1 some secrets weren't written (changed meanwhile, no permission, or left out by a collision), 2 couldn't run.
 
-`lockstep schema export` and `lockstep schema import-rules` print the files' JSON Schemas; `lockstep schema policy-profile` prints a policy profile's, and `lockstep schema suggest-pattern` a suggestion pattern's.
+### Vault exports
+
+A **mount export** holds one mount (or a prefix of one); a **Vault export** holds many KV mounts of one Vault in one file, as **mount sections**, optionally across child namespaces. It's for moving a Vault's KV secrets wholesale: seeding a new cluster, migrating between Vault and OpenBao, rebuilding a dev Vault. For disaster recovery use `vault operator raft snapshot` (or OpenBao's), which copies everything onto the same product and version.
+
+```sh
+# Every KV mount, encrypted with a passphrase
+lockstep export --vault-addr https://vault-staging --all-mounts --passphrase -o staging.json
+
+# Some mounts, across child namespaces, to age recipients
+lockstep export --vault-addr https://vault-ent --mount 'app-*' --exclude-mount app-sandbox \
+    --namespaces -R platform-team.txt -o apps.json
+
+# Preview, then import into an empty Vault, creating the KV mounts
+lockstep import staging.json --vault-addr https://vault-new --create-mounts --dry-run
+
+# Some mounts, renamed, with rules
+lockstep import staging.json --vault-addr https://vault-prod --only-mount 'app-*' \
+    --map-mount app-staging=app-prod --replace staging.example.com=prod.example.com
+```
+
+- **Which file you get:** `--all-mounts`, a `--mount` with a wildcard (or more than one `--mount`), `--exclude-mount GLOB` or `--namespaces` write a Vault export. A single plain `--mount app-config` writes a mount export, as before. `--prefix` belongs to one mount, so it can't be used with a Vault export.
+- **What's in it:** KV version 1 and 2 mounts the token can list; each secret's latest version with its custom metadata; each mount's KV version, description and settings (`max_versions`, `cas_required`, `delete_version_after`). History and cubbyhole aren't exported. The readable header names the Vault and counts mounts, namespaces and secrets; mount and namespace names are only inside the encrypted part.
+- **What can't be read:** denied mounts and namespaces, unreadable secrets and folders are listed after the export, which carries on and exits 1. Settings the token can't read are noted; an import then creates that mount with Vault's defaults.
+- **Size:** each mount stops at 5,000 secrets unless `--max-secrets N` raises it (a cut-off mount is named, and the exit code is 1); there's no limit on the total. An encrypted export is compressed in memory before it's written: 100,000 secrets of three keys each took about 4 MB, and encrypting and writing it needs a few times that.
+- **Import:** `lockstep import` recognises either kind of file. A Vault export names its own mounts, so `--mount` isn't used: each section goes to the mount of the same name, in the namespace of the same name relative to the one you log in to. `--only-mount GLOB` picks sections, `--map-mount OLD=NEW` and `--map-namespace OLD=NEW` rename them (two sections can't land on one mount), and the import rules apply within every mount.
+- **Mounts and namespaces on import:** `--create-mounts` creates a missing mount as KV v2 with the section's description and settings; without it, that section is skipped. A namespace that doesn't exist is skipped: Lockstep never creates namespaces. Lockstep writes only KV v2, so a KV v1 section imports into a KV v2 mount, and an existing KV v1 target mount is skipped. Existing mounts keep their own settings.
+- **Preview and writing:** one preview grouped by mount (*existing mount*, *new mount (KV v2)*, or *skipped* with the reason), then one confirmation, or `--yes`. Each section is then created if needed, read again, and written with check-and-set per secret, custom metadata included. `--delete-missing` works per mount, only for mounts in the file; a target mount too large to list (`--max-secrets`) is skipped, and import never disables a mount. `--audit-log` adds a line per created mount. The exit code is 1 if anything was skipped or not written.
+- **In the web UI:** the Export & import tab makes and imports Vault exports too: see [Vault exports](usage.md#vault-exports).
+
+`lockstep schema export` and `lockstep schema import-rules` print the files' JSON Schemas; `lockstep schema vault-export` prints a Vault export's; `lockstep schema policy-profile` prints a policy profile's, and `lockstep schema suggest-pattern` a suggestion pattern's.
 
 ## Policies
 

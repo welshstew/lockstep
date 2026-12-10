@@ -435,6 +435,8 @@ The private key is shown only then. Issuing is audit-logged with the serial numb
 
 The **Export & import** tab moves a whole secret engine, values included, through a file: for a backup, a migration, a copy into an environment you can't reach from here, or to [compare against later](#1-choose-what-to-compare).
 
+To move many mounts at once, optionally across namespaces, make a **Vault export**: see [below](#vault-exports) (and [on the command line](cli.md#vault-exports)).
+
 ### Export
 
 1. **Export from:** the left or right side's Vault, mount and prefix.
@@ -510,6 +512,25 @@ Only what the preview listed is deleted, and only at the version the preview saw
   <source media="(prefers-color-scheme: dark)" srcset="images/17-import-dark.png">
   <img alt="Import panel with prod to staging transforms and a preview of the secret to write" src="images/17-import-light.png">
 </picture>
+
+### Vault exports
+
+A **Vault export** holds many KV mounts of one Vault in one file: to move a Vault's secrets to another, migrate between Vault and OpenBao, or rebuild a dev Vault. (For disaster recovery, use `vault operator raft snapshot` or OpenBao's.)
+
+**Export:** under **What to export**, choose **Many mounts (a Vault export)**. The side's Vault is read; its mount and prefix don't matter.
+- **Mounts to export:** globs, one per line (`app-*`); empty for every KV mount the token can list. **Leave out mounts** takes globs too.
+- **Include child namespaces** (Vault Enterprise, OpenBao): the same choice in every namespace below the one you signed in to.
+- Leave-out rules and protection work as for one mount, and the server's rules apply the same way. Each secret's custom metadata, and each mount's KV version, description and settings, go in the file. The readable header has only the Vault's name and counts: mount and namespace names are encrypted too.
+- The page shows each mount as it's read. Afterwards it lists mounts or namespaces the token can't read, secrets left out, and mounts whose settings couldn't be read (an import then creates those with Vault's defaults).
+
+**Import:** open the file under **Import into a Vault**: Lockstep recognises it.
+1. **Target:** a side's Vault. The file names its own mounts, so the side's mount is ignored.
+2. **The mounts table:** untick the mounts to leave out, and change where each goes (**Into mount** and **Into namespace**). Namespaces are relative to the one you signed in to, and empty means that one itself, so a file from a Vault without namespaces can go into a namespace of Vault Enterprise or OpenBao: type it here, or sign in to it. The namespace must already exist. Two mounts can't go to one.
+3. **Create missing mounts** creates each missing mount as KV v2, with the exported description and settings. Without it, a missing mount is skipped. Existing mounts keep their own settings.
+4. Rules, transforms and **Delete what isn't in the file** apply within every mount, as above.
+5. **Preview import** groups the plan by mount: *Existing mount*, *New mount (KV v2)*, or *Skipped* with the reason. Then one confirmation for the whole file.
+
+Lockstep never creates namespaces (a missing one is skipped), never changes or disables an existing mount, and writes only KV v2: a KV v1 mount in the file goes into a KV v2 mount, and a KV v1 target is skipped. Unchanged secrets get their custom metadata back if it differs. Where a Vault is read-only on this server, or its access changes only through approved plans, Lockstep doesn't create mounts there. Creating a mount is audit-logged (`"event": "mount.create"`), and so is each export (`"event": "vault-export"`, with the mounts' names). API: `POST /api/vault-exports/stream`, `/api/vault-exports/open`, `/api/vault-import/preview` and `/api/vault-import/apply`.
 
 
 ## 7. Policies

@@ -56,6 +56,7 @@ class KvSecret:
     data: dict | None = None
     version: int | None = None
     updated: str | None = None
+    custom_metadata: dict | None = None  # KV v2 labels; None when there are none
 
 
 @dataclass
@@ -418,12 +419,39 @@ class VaultClient:
         d = res["data"]
         meta = d.get("metadata") or {}
         return KvSecret(state="present", data=d.get("data") or {}, version=meta.get("version"),
-                        updated=meta.get("created_time"))
+                        updated=meta.get("created_time"), custom_metadata=meta.get("custom_metadata") or None)
 
     async def kv_metadata(self, mount: str, path: str) -> dict:
         if await self._v1(mount):
             return {}  # KV v1 has no metadata
         return (await self.request("GET", f"{mount}/metadata/{_q(path)}"))["data"]
+
+    async def kv_settings(self, mount: str):
+        """A KV v2 mount's settings (`<mount>/config`) as a vaultexport.KvSettings; None for KV v1,
+        or when the token may not read them."""
+        from .vaultexport import KvSettings
+        if await self._v1(mount):
+            return None
+        try:
+            d = (await self.request("GET", f"{mount.strip('/')}/config")).get("data") or {}
+        except VaultError as e:
+            if e.denied:
+                return None
+            raise
+        return KvSettings(max_versions=d.get("max_versions"), cas_required=d.get("cas_required"),
+                          delete_version_after=d.get("delete_version_after"))
+
+    async def child_namespaces(self) -> list[str]:
+        """The direct child namespaces of this client's namespace (LIST sys/namespaces), without the
+        trailing slash. [] on a Vault without namespaces (Vault Community answers 404). A denial
+        raises VaultError."""
+        try:
+            res = await self.request("LIST", "sys/namespaces")
+        except VaultError as e:
+            if e.status in (400, 404) and not e.denied:
+                return []
+            raise
+        return sorted(k.rstrip("/") for k in (res.get("data") or {}).get("keys") or [])
 
     async def kv_metadata_write(self, mount: str, path: str, fields: dict) -> None:
         """Change a secret's metadata settings or custom metadata."""

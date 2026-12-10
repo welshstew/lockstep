@@ -1,7 +1,7 @@
 import type { MatrixResult, NamespacesResponse, UndoApplyResult, UndoCheck, UndoPlan,
   ProfileSuggestions, Rewrite,
   AuthUserMount, AuthUsersCompare, AuthUsersList,
-  AnalyzeOptions, AnalyzeResult, DriftBaseline, ApiChange, PasswordSearch, ExportDoc, ExportResult, ImportPreview, ImportRules, AppConfig, ApplyResult, ChangePlan, CompareResult, Connection, AccessChanges, AccessCompareResult, ConfigCompare, MfaChallenge, MfaConstraint, AccessItem, AccessPlanInfo, PlanApprovals, AuthMount, BrowseDiff, BrowseEdit, BrowseEditResult, BrowseList, BrowseSecret, DestroyOut, ExpiryResult, ExplainResult, PolicyBuildRule, PolicyCompareResult, PolicyProfile, RoleDraft, RoleFinding, RoleKind, RolePair, RolesList, RoleTemplate, SuggestResult, TerraformOptions, KeyHistory, Locator, Mount, MountsResponse, PlanApplyResult, PlanCheck, Profile, ProfileRules, SecretValues, SyncPlan,
+  AnalyzeOptions, AnalyzeResult, DriftBaseline, ApiChange, PasswordSearch, ExportDoc, ExportResult, SectionPreview, SectionResult, VaultExportDoc, VaultExportResult, VaultImportRequest, ImportPreview, ImportRules, AppConfig, ApplyResult, ChangePlan, CompareResult, Connection, AccessChanges, AccessCompareResult, ConfigCompare, MfaChallenge, MfaConstraint, AccessItem, AccessPlanInfo, PlanApprovals, AuthMount, BrowseDiff, BrowseEdit, BrowseEditResult, BrowseList, BrowseSecret, DestroyOut, ExpiryResult, ExplainResult, PolicyBuildRule, PolicyCompareResult, PolicyProfile, RoleDraft, RoleFinding, RoleKind, RolePair, RolesList, RoleTemplate, SuggestResult, TerraformOptions, KeyHistory, Locator, Mount, MountsResponse, PlanApplyResult, PlanCheck, Profile, ProfileRules, SecretValues, SyncPlan,
 } from "./types";
 
 /** A comparison side: a Vault location, or an opened export file (read-only). */
@@ -64,19 +64,38 @@ async function exportStream(side: VaultSide, rules: { ignore_paths: string[]; ig
     headers: { "X-Requested-With": "lockstep", "Content-Type": "application/json" },
     body: JSON.stringify({ side, rules, encrypt, ...protect }),
   });
+  return readResult<ExportResult, { done: number; total: number }>(res, onProgress);
+}
+
+/** A Vault export (many KV mounts), streamed like exportStream: progress per mount, then the result. */
+async function vaultExportStream(body: {
+  conn_id: string; include: string[]; exclude: string[]; namespaces: boolean;
+  rules: { ignore_paths: string[]; ignore_keys: { key: string; path: string }[] }; encrypt: boolean;
+  passphrase?: string; recipients?: string[]; teams?: string[];
+}, onProgress: (p: { mounts: number; current: string }) => void): Promise<VaultExportResult> {
+  const res = await fetch("/api/vault-exports/stream", {
+    method: "POST", credentials: "same-origin",
+    headers: { "X-Requested-With": "lockstep", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return readResult<VaultExportResult, { mounts: number; current: string }>(res, onProgress);
+}
+
+/** The result line of an NDJSON export response, passing progress lines on. */
+async function readResult<T, P>(res: Response, onProgress: (p: P) => void): Promise<T> {
   if (!res.ok || !res.body) {
     const j = await parseJson(res);
     throw new ApiError(res.status, j?.detail?.message ?? res.statusText, j?.detail ?? {});
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let parts: string[] = [];
-  const handle = (line: string): ExportResult | null => {
+  const handle = (line: string): T | null => {
     if (!line.trim()) return null;
     let ev;
     try { ev = JSON.parse(line); } catch { throw notJson(res); }
     if (ev.progress) onProgress(ev.progress);
     if (ev.error) throw new ApiError(ev.error.status ?? 500, ev.error.message ?? "The export failed.", ev.error);
-    return ev.result ? ev.result as ExportResult : null;
+    return ev.result ? ev.result as T : null;
   };
   for (;;) {
     const { value, done } = await reader.read();
@@ -373,6 +392,13 @@ export const api = {
   planApply: (plan: SyncPlan, left_conn_id: string, right_conn_id: string, values: Record<string, Record<string, string>> = {}) =>
     call<PlanApplyResult>("POST", "/api/plans/apply", { plan, left_conn_id, right_conn_id, confirm: true, values }),
   exportStream,
+  vaultExportStream,
+  vaultExportOpen: (file: unknown, key?: string) =>
+    call<{ export: VaultExportDoc; encrypted: boolean }>("POST", "/api/vault-exports/open", { file, ...(key ? { key } : {}) }),
+  vaultImportPreview: (body: VaultImportRequest, reveal: boolean) =>
+    call<{ sections: SectionPreview[] }>("POST", "/api/vault-import/preview", { ...body, reveal }),
+  vaultImportApply: (body: VaultImportRequest, expected: Record<string, number | null>[]) =>
+    call<{ sections: SectionResult[] }>("POST", "/api/vault-import/apply", { ...body, expected, confirm: true }),
   exportFromKvGet: (files: { name: string; content: unknown }[], name: string) =>
     call<{ export: ExportDoc; encrypted: boolean }>("POST", "/api/exports/from-kv-get", { files, name }),
   exportOpen: (file: unknown, key?: string) =>

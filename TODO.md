@@ -27,6 +27,9 @@ From [continuous-drift.md](docs/proposals/continuous-drift.md).
 
 ## Ideas, not started
 
+- [ ] **Vault export** ([vault-export.md](docs/proposals/vault-export.md)). Every KV mount, optionally across child namespaces, in one encrypted file, with labels and mount settings; import previews by mount and can create missing KV mounts.
+  - [x] Phase 1: the CLI: `export --all-mounts`/globs/`--namespaces`, `import` with `--create-mounts` and mount/namespace maps.
+  - [x] Phase 2: the web UI: Export & import tab, `/api/vault-exports/*` and `/api/vault-import/*`.
 - [ ] **Connection probes** ([connection-probes.md](docs/proposals/connection-probes.md)). Check that database, LDAP and HTTP credentials stored in Vault still work.
 - [ ] **Review an OpenTofu plan's access changes** ([opentofu-plan-review.md](docs/proposals/opentofu-plan-review.md)).
   - [x] Phase 1: `lockstep policy review --plan`, meaning only (policies and Kubernetes/JWT/AppRole roles), text/Markdown/JSON, `--fail-on`.

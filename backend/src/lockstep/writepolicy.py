@@ -49,8 +49,18 @@ def _match(patterns: list[str], path: str) -> bool:
     return any(compile_glob(p.strip("/")).match(path) for p in patterns)
 
 
+def bad_segments(path: str) -> bool:
+    """An empty, "." or ".." segment: HTTP clients and Vault normalise those away, so the path
+    written isn't the path checked (`dev/../prod` passes a `dev/**` rule and writes to prod)."""
+    path = path.strip("/")
+    return bool(path) and any(s in ("", ".", "..") for s in path.split("/"))
+
+
 def refusal(settings: Settings, conn: Connection, path: str, action: str = "write") -> str | None:
-    """Why this write is refused by the preset's rules, or None. `action` is "write" or "destroy"."""
+    """Why this write is refused by the preset's rules, or None. `action` is "write" or "destroy".
+    A path with an empty, "." or ".." segment is refused everywhere, with or without a preset."""
+    if bad_segments(path):
+        return f"{path.strip('/')} has an empty, . or .. segment: Lockstep doesn't write to paths like that."
     p = preset_of(settings, conn)
     if p is None:
         return None

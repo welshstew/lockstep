@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { relativeTime } from "../time";
-import type { LoadedFile } from "../types";
+import type { LoadedFile, LoadedVaultFile } from "../types";
 
 type Scheme = "key" | "passphrase" | "age";
 const PROMPT: Record<Scheme, { text: string; label: string; placeholder: string }> = {
@@ -16,9 +16,11 @@ const scheme = (file: unknown): Scheme => {
 };
 
 /** Open an export file: read it, ask for its key if it's encrypted, and let the server check
- * (and decrypt) it. The opened export lives only in this page's memory. */
-export function FileLoader({ onLoaded, label = "Open an export file…" }: {
+ * (and decrypt) it. The opened export lives only in this page's memory. A Vault export goes to
+ * `onVault`; where there's none (comparing), it's refused with a pointer to the import. */
+export function FileLoader({ onLoaded, onVault, label = "Open an export file…" }: {
   onLoaded: (f: LoadedFile) => void;
+  onVault?: (f: LoadedVaultFile) => void;
   label?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -46,9 +48,22 @@ export function FileLoader({ onLoaded, label = "Open an export file…" }: {
   }
 
   async function open(name: string, file: unknown, k?: string) {
+    const format = (file as { format?: unknown } | null)?.format;
+    const vault = typeof format === "string" && format.startsWith("lockstep.vault-export");
+    if (vault && !onVault) {
+      setError("This is a Vault export, which can't be compared: import it on the Export & import tab.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
+      if (vault) {
+        const r = await api.vaultExportOpen(file, k);
+        setPending(null);
+        setKey("");
+        onVault!({ id: newId(), name, encrypted: r.encrypted, vault: r.export });
+        return;
+      }
       const r = await api.exportOpen(file, k);
       setPending(null);
       setKey("");
@@ -113,6 +128,21 @@ export function FileLoader({ onLoaded, label = "Open an export file…" }: {
       )}
       {error && <div className="notice error" role="alert">{error}</div>}
     </div>
+  );
+}
+
+/** One line describing an opened Vault export. */
+export function VaultFileSummary({ f }: { f: LoadedVaultFile }) {
+  const n = f.vault.sections.reduce((a, s) => a + s.export.secrets.filter((x) => !x.keep).length, 0);
+  const m = f.vault.sections.length;
+  return (
+    <span className="file-summary">
+      <span className="mono">{f.name}</span>
+      <span className="subtle">
+        {f.vault.vault} · Vault export · {m} mount{m === 1 ? "" : "s"} · {n} secret{n === 1 ? "" : "s"}
+        {" "}· exported {relativeTime(f.vault.created_at)}{f.encrypted ? " · was encrypted" : ""}
+      </span>
+    </span>
   );
 }
 

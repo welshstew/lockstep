@@ -98,6 +98,8 @@ class ExportSecret(BaseModel):
     version: int | None = None
     updated: str | None = None
     data: dict[str, Any] | None = Field(default=None, description="The secret's keys and values (not with keep)")
+    custom_metadata: dict[str, str] | None = Field(default=None, description=(
+        "The secret's KV v2 custom metadata (labels); only in a Vault export's mount sections"))
     keep: bool = Field(default=False, description=(
         "Leave the target's secret at this path as it is, with no data: it's neither written nor "
         "deleted, even when an import deletes what isn't in the file"))
@@ -147,12 +149,21 @@ class ExportDoc(BaseModel):
 
     def dump(self) -> dict:
         out = self.model_dump(mode="json", by_alias=True)
-        for s in out["secrets"]:  # only keep entries say keep (and they have no data)
-            if s["keep"]:
-                s.pop("data", None)
-            else:
-                s.pop("keep")
+        for s in out["secrets"]:
+            secret_json(s)
         return out
+
+
+def secret_json(s: dict) -> dict:
+    """A dumped secret as the file holds it: only keep entries say keep (and they have no data),
+    and custom metadata only when there is some."""
+    if s["keep"]:
+        s.pop("data", None)
+    else:
+        s.pop("keep")
+    if s.get("custom_metadata") is None:
+        s.pop("custom_metadata", None)
+    return s
 
 
 class EncryptedSource(BaseModel):
@@ -270,7 +281,7 @@ class Packed:
     starts from this, so a streamed export only ever holds the compressed bytes."""
     data: bytes
     created_at: str
-    source: EncryptedSource
+    source: Any  # EncryptedSource, or a Vault export's VaultHeader
 
 
 def pack(doc: ExportDoc) -> Packed:
@@ -287,6 +298,11 @@ class Packer:
     async def write(self, b: bytes) -> None:
         self._out += self._z.compress(b)
 
+    def done_header(self, created_at: str, header: Any) -> Packed:
+        """The compressed bytes with a Vault export's readable header."""
+        self._out += self._z.flush()
+        return Packed(bytes(self._out), created_at, header)
+
     def done(self, built: Built) -> Packed:
         self._out += self._z.flush()
         src = EncryptedSource(vault=built.source.vault, mount=built.source.mount, prefix=built.source.prefix,
@@ -301,10 +317,11 @@ def _seal(env: EncryptedExport, raw: bytes, packed: Packed) -> EncryptedExport:
     return env
 
 
-def seal_key(packed: Packed) -> tuple[EncryptedExport, str]:
-    """Encrypt with a fresh one-time key. Returns the envelope and the key text."""
+def seal_key(packed: Packed, envelope: type[EncryptedExport] | None = None) -> tuple[EncryptedExport, str]:
+    """Encrypt with a fresh one-time key. Returns the envelope and the key text. `envelope` is
+    the envelope class (a Vault export's has its own format and header)."""
     raw, text = new_key()
-    env = EncryptedExport(created_at=packed.created_at, ciphertext="", source=packed.source)
+    env = (envelope or EncryptedExport)(created_at=packed.created_at, ciphertext="", source=packed.source)
     return _seal(env, raw, packed), text
 
 
@@ -331,13 +348,13 @@ def _derive(passphrase: str, kdf: Kdf) -> bytes:
                     memory_cost=kdf.memory_kib).derive(passphrase.encode())
 
 
-def seal_passphrase(packed: Packed, passphrase: str) -> EncryptedExport:
+def seal_passphrase(packed: Packed, passphrase: str, envelope: type[EncryptedExport] | None = None) -> EncryptedExport:
     """Encrypt with a key derived from a passphrase (Argon2id, then AES-256-GCM)."""
     check_passphrase(passphrase)
     kdf = Kdf(salt=base64.b64encode(os.urandom(16)).decode(), memory_kib=KDF_MEMORY_KIB,
               iterations=KDF_ITERATIONS, lanes=KDF_LANES)
-    env = EncryptedExport(version=2, scheme="passphrase", kdf=kdf, created_at=packed.created_at, ciphertext="",
-                          source=packed.source)
+    env = (envelope or EncryptedExport)(version=2, scheme="passphrase", kdf=kdf, created_at=packed.created_at,
+                                        ciphertext="", source=packed.source)
     return _seal(env, _derive(passphrase, kdf), packed)
 
 
@@ -398,7 +415,7 @@ class _Inflate(io.RawIOBase):
         return n
 
 
-def seal_age(packed: Packed, recipients: list[str]) -> EncryptedExport:
+def seal_age(packed: Packed, recipients: list[str], envelope: type[EncryptedExport] | None = None) -> EncryptedExport:
     """Encrypt to age public keys: the ciphertext is an armored age file of the plain export, so
     `age -d -i key.txt` opens it too. The plain bytes are decompressed as age reads them."""
     keys = parse_recipients(recipients)
@@ -408,8 +425,9 @@ def seal_age(packed: Packed, recipients: list[str]) -> EncryptedExport:
                           [x25519.Recipient.from_str(k) for k in keys], armored=True)
     except pyrage.EncryptError as e:
         raise ExportError(f"Couldn't encrypt to those keys: {e}") from e
-    return EncryptedExport(version=2, scheme="age", cipher="age", compression="none", recipients=keys,
-                           created_at=packed.created_at, ciphertext=out.getvalue().decode(), source=packed.source)
+    return (envelope or EncryptedExport)(version=2, scheme="age", cipher="age", compression="none", recipients=keys,
+                                         created_at=packed.created_at, ciphertext=out.getvalue().decode(),
+                                         source=packed.source)
 
 
 def encrypt_age(doc: ExportDoc, recipients: list[str]) -> EncryptedExport:
@@ -430,26 +448,18 @@ def _identities(text: str) -> list:
         raise ExportError(f"That age identity is damaged: {e}.") from e
 
 
-def _decrypt_age(env: EncryptedExport, identity_text: str) -> ExportDoc:
-    try:
-        plain = pyrage.decrypt(env.ciphertext.encode(), _identities(identity_text))
-    except pyrage.DecryptError as e:
-        raise ExportError("This file isn't encrypted to that age key, or it was changed or damaged.") from e
-    if len(plain) > MAX_PLAINTEXT:
-        raise ExportError("The export is too large to open.")
-    try:
-        doc = ExportDoc.model_validate_json(plain)
-    except ValidationError as e:
-        raise ExportError(f"The decrypted export isn't valid: {e.errors()[0]['msg']}") from e
-    # age can't authenticate the readable header, so it has to agree with what's inside
-    if _source(doc) != env.source or doc.created_at != env.created_at:
-        raise ExportError("The file's readable header doesn't match its contents: it was changed. Don't trust it.")
-    return doc
-
-
-def decrypt(env: EncryptedExport, key_text: str) -> ExportDoc:
+def open_plain(env: EncryptedExport, key_text: str) -> bytes:
+    """The plain JSON inside any envelope (a mount export's or a Vault export's), checked and
+    decompressed. With age, the readable header isn't authenticated: callers check it against
+    the contents."""
     if env.scheme == "age":
-        return _decrypt_age(env, key_text)
+        try:
+            plain = pyrage.decrypt(env.ciphertext.encode(), _identities(key_text))
+        except pyrage.DecryptError as e:
+            raise ExportError("This file isn't encrypted to that age key, or it was changed or damaged.") from e
+        if len(plain) > MAX_PLAINTEXT:
+            raise ExportError("The export is too large to open.")
+        return plain
     raw = _derive(key_text, env.kdf) if env.scheme == "passphrase" else parse_key(key_text)
     try:
         nonce, ct = base64.b64decode(env.nonce, validate=True), base64.b64decode(env.ciphertext, validate=True)
@@ -464,10 +474,25 @@ def decrypt(env: EncryptedExport, key_text: str) -> ExportDoc:
     plain = d.decompress(packed, MAX_PLAINTEXT)
     if d.unconsumed_tail:
         raise ExportError("The export is too large to open.")
+    return plain
+
+
+def validate_plain(model: type, plain: bytes):
     try:
-        return ExportDoc.model_validate_json(plain)
+        return model.model_validate_json(plain)
     except ValidationError as e:
         raise ExportError(f"The decrypted export isn't valid: {e.errors()[0]['msg']}") from e
+
+
+HEADER_CHANGED = "The file's readable header doesn't match its contents: it was changed. Don't trust it."
+
+
+def decrypt(env: EncryptedExport, key_text: str) -> ExportDoc:
+    doc = validate_plain(ExportDoc, open_plain(env, key_text))
+    # age can't authenticate the readable header, so it has to agree with what's inside
+    if env.scheme == "age" and (_source(doc) != env.source or doc.created_at != env.created_at):
+        raise ExportError(HEADER_CHANGED)
+    return doc
 
 
 def load(obj: Any, key: str | None = None) -> ExportDoc:
@@ -509,11 +534,13 @@ Progress = Callable[[int, int], Awaitable[None]]
 
 async def stream(v, *, mount: str, prefix: str, rules: ExportRules | None, source: ExportSource, write: Write,
                  max_secrets: int = 5000, tool: str = "", tree: TreeResult | None = None,
-                 progress: Progress | None = None, window: int = 64, concurrency: int = 16) -> Built:
+                 progress: Progress | None = None, window: int = 64, concurrency: int = 16,
+                 custom_metadata: bool = False) -> Built:
     """Read every secret under mount/prefix (current versions) and write the export document's
     JSON as it goes, in path order, holding at most `window` secrets at a time. `v` is a
     VaultClient; `tree`, if given, is its listing (so listing errors can be reported first).
-    Leaves out what `rules` ignores. Listing errors other than "permission denied" raise
+    Leaves out what `rules` ignores. `custom_metadata` adds each secret's labels (a Vault
+    export's mount sections; mount exports leave them out). Listing errors other than "permission denied" raise
     VaultError; unreadable secrets and folders are recorded in `skipped`."""
     rules = rules or ExportRules()
     base = _norm(prefix)
@@ -549,14 +576,15 @@ async def stream(v, *, mount: str, prefix: str, rules: ExportRules | None, sourc
                 skipped.ignored_keys += 1
             else:
                 data[k] = val
-        return rel, "ok", ExportSecret(path=rel, version=s.version, updated=s.updated, data=data)
+        return rel, "ok", ExportSecret(path=rel, version=s.version, updated=s.updated, data=data,
+                                       custom_metadata=s.custom_metadata if custom_metadata else None)
 
     paths = sorted(tree.secrets)
     written = n_keys = 0
     for i in range(0, len(paths), window):
         for rel, state, secret in await asyncio.gather(*(one(p) for p in paths[i:i + window])):
             if state == "ok" and secret.data:
-                await write((b"," if written else b"") + _compact(secret.model_dump(mode="json")))
+                await write((b"," if written else b"") + _compact(secret.model_dump(mode="json", exclude={"custom_metadata"} if secret.custom_metadata is None else None)))
                 written += 1
                 n_keys += len(secret.data)
             elif state in ("ok", "ignored"):
@@ -747,7 +775,8 @@ def prepare(doc: ExportDoc, rules: ImportRules | None) -> Prepared:
             for o in origs:
                 out.problems[o] = f"{len(origs)} secrets become '{path}': {', '.join(sorted(origs))}"
     versions = {s.path: s for s in doc.secrets}
-    secrets = [ExportSecret(path=path, version=versions[orig].version, updated=versions[orig].updated, data=data)
+    secrets = [ExportSecret(path=path, version=versions[orig].version, updated=versions[orig].updated, data=data,
+                            custom_metadata=versions[orig].custom_metadata)
                for orig, path, data in work if orig not in out.problems and data is not None]
     out.kept = sorted(path for orig, path, data in work if orig not in out.problems and data is None)
     out.held = {path for orig, path, _ in work if orig in out.problems and path}

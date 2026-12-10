@@ -1008,3 +1008,12 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .audience-field input::-webkit-calendar-picker-indicator { display: none !important; }
 .audience-field label { font-size: 13px; white-space: nowrap; }
 .audience-unknown { flex-basis: 100%; font-size: 12px; color: var(--diff); }
+
+/* Vault export import: which mounts go where, then the preview grouped by mount */
+.vx-picks { width: 100%; border-collapse: collapse; margin: 8px 0 10px; font-size: 13px; }
+.vx-picks th { text-align: left; font-weight: 600; color: var(--text-2); padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.vx-picks td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.vx-picks td input[type="text"] { width: 100%; }
+.vx-picks tr.off td:not(:first-child) { opacity: .5; }
+.vx-section { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin-top: 10px; }
+.vx-section > .section-head { margin-bottom: 4px; }

@@ -23,7 +23,7 @@ def kv1(data):
 def test_one_file_a_folder_and_a_map():
     doc = kvdump.convert([("db.json", kv2({"user": "app", "port": 5432}))], "db.json")
     assert doc.source.vault == "db.json" and doc.source.mount == "vault kv get" and doc.tool.endswith("from vault kv get")
-    assert [s.model_dump() for s in doc.secrets] == [{"path": "db", "version": 3, "updated": "2026-11-01T10:00:00.5Z",
+    assert [s.model_dump(exclude={"custom_metadata"}) for s in doc.secrets] == [{"path": "db", "version": 3, "updated": "2026-11-01T10:00:00.5Z",
                                                       "data": {"user": "app", "port": 5432}, "keep": False}]
     doc = kvdump.convert([("services/billing/db.json", kv2({"k": "1"})), ("services/web.JSON", kv1({"k": "2"})),
                           ("old.json", kv2({}, deleted=True)), ("gone.json", kv2({}, destroyed=True))], "dump")

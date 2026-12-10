@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type {
-  AppConfig, ApplyResult, ChangePlan, ExportProtection, ExportResult, ImportPreview, ImportRules, LoadedFile, Profile, Transform,
+  AppConfig, ApplyResult, ChangePlan, ExportProtection, ExportResult, ExportSkipped, ImportPreview, ImportRules, LoadedFile,
+  LoadedVaultFile, Profile, SectionPreview, SectionResult, Transform, VaultExportResult, VaultPick,
 } from "../types";
-import { FileLoader, FileSummary } from "./FileLoader";
+import { FileLoader, FileSummary, VaultFileSummary } from "./FileLoader";
 import { formatValue } from "./ValueCell";
 import { downloadUndoPlan } from "../plans";
 
@@ -93,7 +94,12 @@ function ExportPanel({ config, sides, profiles }: Props) {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<ExportResult | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [what, setWhat] = useState<"mount" | "vault">("mount");
+  const [include, setInclude] = useState("");
+  const [exclude, setExclude] = useState("");
+  const [childNs, setChildNs] = useState(false);
+  const [vprogress, setVprogress] = useState<{ mounts: number; current: string } | null>(null);
+  const [vdone, setVdone] = useState<VaultExportResult | null>(null);
   const source = usable.find((s) => s.side === from) ?? usable[0];
   const mode = source?.exportMode ?? config.export_mode ?? "encrypted";
   // The ways this source allows: a choice it doesn't allow falls back to the first it does
@@ -115,13 +121,23 @@ function ExportPanel({ config, sides, profiles }: Props) {
     setBusy(true);
     setError(null);
     setDone(null);
+    setVdone(null);
     try {
       const how = chosen;
       setProgress(null);
-      const r = await api.exportStream(source.ref, { ignore_paths: lines(paths), ignore_keys: keyRules(keys) }, how !== "none",
-        how === "passphrase" ? { passphrase: pass } : how === "age" ? { teams, recipients: teamsOnly ? [] : lines(ageKeys) } : {}, setProgress);
-      download(r.filename, r.file);
-      setDone(r);
+      setVprogress(null);
+      const rules = { ignore_paths: lines(paths), ignore_keys: keyRules(keys) };
+      const protect = how === "passphrase" ? { passphrase: pass } : how === "age" ? { teams, recipients: teamsOnly ? [] : lines(ageKeys) } : {};
+      if (what === "vault") {
+        const r = await api.vaultExportStream({ conn_id: source.ref.conn_id, include: lines(include), exclude: lines(exclude),
+                                                namespaces: childNs, rules, encrypt: how !== "none", ...protect }, setVprogress);
+        download(r.filename, r.file);
+        setVdone(r);
+      } else {
+        const r = await api.exportStream(source.ref, rules, how !== "none", protect, setProgress);
+        download(r.filename, r.file);
+        setDone(r);
+      }
       setPass("");
       setPass2("");
     } catch (e) {
@@ -129,13 +145,16 @@ function ExportPanel({ config, sides, profiles }: Props) {
     } finally {
       setBusy(false);
       setProgress(null);
+      setVprogress(null);
     }
   }
 
   return (
     <section className="card transfer-card" aria-label="Export">
       <h2>Export a secret engine</h2>
-      <p className="subtle">Every secret under a mount (and prefix), with its values and version, in one file: for a backup, a migration, or to compare or import elsewhere.</p>
+      <p className="subtle">{what === "vault"
+        ? "Every KV mount you choose, with values, custom metadata and each mount's settings, in one file: to move a Vault's secrets to another. It's imported here, mount by mount."
+        : "Every secret under a mount (and prefix), with its values and version, in one file: for a backup, a migration, or to compare or import elsewhere."}</p>
       {usable.length === 0 ? (
         <div className="notice info">Connect a Vault and choose a mount on the left or right side above first.</div>
       ) : (
@@ -145,6 +164,33 @@ function ExportPanel({ config, sides, profiles }: Props) {
               {usable.map((s) => <option key={s.side} value={s.side}>{s.side === "left" ? "◧ " : ""}{s.label}{s.side === "right" ? " ◨" : ""}</option>)}
             </select>
           </label>
+          <fieldset className="field protect">
+            <legend>What to export</legend>
+            <label className="inline-check">
+              <input type="radio" name="export-what" checked={what === "mount"} onChange={() => setWhat("mount")} />
+              This mount <span className="subtle">({source?.ref ? `${source.ref.mount}${source.ref.prefix ? `/${source.ref.prefix}` : ""}` : "none chosen"})</span>
+            </label>
+            <label className="inline-check">
+              <input type="radio" name="export-what" checked={what === "vault"} onChange={() => setWhat("vault")} />
+              Many mounts (a Vault export) <span className="subtle">(every KV mount of this Vault you choose, in one file)</span>
+            </label>
+          </fieldset>
+          {what === "vault" && (
+            <>
+              <div className="row">
+                <label className="field grow"><span>Mounts to export <span className="subtle">(one glob per line; empty for every KV mount)</span></span>
+                  <textarea className="mono" rows={2} value={include} onChange={(e) => setInclude(e.target.value)}
+                            aria-label="Mounts to export" placeholder={"app-*\nsecret"} /></label>
+                <label className="field grow"><span>Leave out mounts <span className="subtle">(one glob per line)</span></span>
+                  <textarea className="mono" rows={2} value={exclude} onChange={(e) => setExclude(e.target.value)}
+                            aria-label="Leave out mounts" placeholder="*-sandbox" /></label>
+              </div>
+              <label className="inline-check">
+                <input type="checkbox" checked={childNs} onChange={(e) => setChildNs(e.target.checked)} />
+                Include child namespaces <span className="subtle">(Vault Enterprise and OpenBao: the same mounts in every namespace below this one)</span>
+              </label>
+            </>
+          )}
           {profiles.some((p) => p.rules.ignore_paths.length || p.rules.ignore_keys.length) && (
             <label className="field"><span>Start from a profile's ignore rules <span className="subtle">(optional)</span></span>
               <select value="" onChange={(e) => {
@@ -218,6 +264,9 @@ function ExportPanel({ config, sides, profiles }: Props) {
           </button>
           {busy && progress && progress.total > 0 && (
             <span className="subtle" role="status">Read {progress.done} of {progress.total} secrets…</span>
+          )}
+          {busy && vprogress && (
+            <span className="subtle" role="status">Reading <span className="mono">{vprogress.current}</span> ({vprogress.mounts} mount{vprogress.mounts === 1 ? "" : "s"} done)…</span>
           )}</div>
         </>
       )}
@@ -238,24 +287,56 @@ function ExportPanel({ config, sides, profiles }: Props) {
           {done.scheme === "age" && (
             <div className="subtle">Encrypted to {(done.file.recipients as string[] | undefined)?.length ?? 0} age key(s). Their holders open it in Lockstep, or with <code>jq -r .ciphertext {done.filename} | age -d -i key.txt</code>.</div>
           )}
-          {done.key && (
-            <div className="key-box">
-              <strong>Your one-time key</strong>
-              <code className="mono key-text" aria-label="Export key">{done.key}</code>
-              <div className="row">
-                <button type="button" className="btn small" onClick={async () => {
-                  await navigator.clipboard.writeText(done.key!);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1200);
-                }}>{copied ? "Copied" : "Copy key"}</button>
-                <span className="subtle">Shown once and never stored. Keep it apart from the file: without it the file can’t be opened.</span>
-              </div>
-              <button type="button" className="btn ghost small" onClick={() => setDone({ ...done, key: null })}>I’ve saved the key: hide it</button>
+          {done.key && <KeyBox k={done.key} onHide={() => setDone({ ...done, key: null })} />}
+        </div>
+      )}
+      {vdone && (
+        <div className="export-done" role="status">
+          <div>
+            Downloaded <span className="mono">{vdone.filename}</span>: {plural(vdone.mounts, "mount")}
+            {vdone.namespaces > 1 ? ` in ${plural(vdone.namespaces, "namespace")}` : ""}, {plural(vdone.secrets, "secret")}, {plural(vdone.keys, "key")}.
+          </div>
+          {vdone.sections.filter((x) => problemsOf(x.skipped)).map((x) => (
+            <div key={`${x.namespace}/${x.mount}`} className="notice warn">
+              <span className="mono">{where(x.namespace, x.mount)}</span>: not exported: {problemsOf(x.skipped)}.
             </div>
+          ))}
+          {vdone.denied.mounts.length > 0 && <div className="notice warn">Mounts you can’t read: <span className="mono">{vdone.denied.mounts.join(", ")}</span></div>}
+          {vdone.denied.namespaces.length > 0 && <div className="notice warn">Namespaces you can’t list: <span className="mono">{vdone.denied.namespaces.join(", ")}</span></div>}
+          {vdone.settings_unread.length > 0 && (
+            <div className="subtle">Settings you can’t read, so an import creates these with Vault’s defaults: <span className="mono">{vdone.settings_unread.join(", ")}</span></div>
           )}
+          {vdone.scheme === "passphrase" && <div className="subtle">Encrypted with your passphrase. Share it apart from the file.</div>}
+          {vdone.scheme === "age" && <div className="subtle">Encrypted to {(vdone.file.recipients as string[] | undefined)?.length ?? 0} age key(s).</div>}
+          {vdone.key && <KeyBox k={vdone.key} onHide={() => setVdone({ ...vdone, key: null })} />}
         </div>
       )}
     </section>
+  );
+}
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const where = (ns: string, mount: string) => [ns, mount].filter(Boolean).join("/");
+const problemsOf = (sk: ExportSkipped) => [sk.unreadable.length && `${sk.unreadable.length} unreadable secret(s)`,
+  sk.denied_folders.length && `folders you can’t list (${sk.denied_folders.join(", ")})`,
+  sk.truncated && "secrets beyond the listing limit"].filter(Boolean).join("; ");
+
+function KeyBox({ k, onHide }: { k: string; onHide: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="key-box">
+      <strong>Your one-time key</strong>
+      <code className="mono key-text" aria-label="Export key">{k}</code>
+      <div className="row">
+        <button type="button" className="btn small" onClick={async () => {
+          await navigator.clipboard.writeText(k);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        }}>{copied ? "Copied" : "Copy key"}</button>
+        <span className="subtle">Shown once and never stored. Keep it apart from the file: without it the file can’t be opened.</span>
+      </div>
+      <button type="button" className="btn ghost small" onClick={onHide}>I’ve saved the key: hide it</button>
+    </div>
   );
 }
 
@@ -281,12 +362,51 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [applied, setApplied] = useState<ApplyResult | null>(null);
   const [undoFile, setUndoFile] = useState<string | null>(null);
+  const [vfile, setVfile] = useState<LoadedVaultFile | null>(null);
+  const [picks, setPicks] = useState<(VaultPick & { on: boolean })[]>([]);
+  const [createMounts, setCreateMounts] = useState(false);
+  // The preview remembers the connection it planned against: apply goes there or nowhere
+  const [vpreview, setVpreview] = useState<{ sections: SectionPreview[]; picks: VaultPick[]; connId: string; label: string } | null>(null);
+  const [vapplied, setVapplied] = useState<SectionResult[] | null>(null);
   const rulesFile = useRef<HTMLInputElement>(null);
   const file = files.find((f) => f.id === fileId) ?? null;
   const target = usable.find((s) => s.side === to) ?? usable[0];
 
   const rules = (): ImportRules => ({ ignore_paths: lines(paths), ignore_keys: keyRules(keys), transforms });
-  const stale = () => { setPreview(null); setApplied(null); setConfirmed(false); };
+  const stale = () => { setPreview(null); setApplied(null); setConfirmed(false); setVpreview(null); setVapplied(null); };
+  const openVault = (f: LoadedVaultFile) => {
+    setVfile(f);
+    setFileId(null);
+    setPicks(f.vault.sections.map((x) => ({ namespace: x.namespace, mount: x.mount, target_namespace: x.namespace, target_mount: x.mount, on: true })));
+    stale();
+  };
+  const setPick = (i: number, patch: Partial<VaultPick & { on: boolean }>) => { setPicks(picks.map((p, j) => (j === i ? { ...p, ...patch } : p))); stale(); };
+  const chosenPicks = (): VaultPick[] => picks.filter((p) => p.on).map(({ on: _on, ...p }) => p);
+  const vbody = (ps: VaultPick[], connId: string) => ({ export: vfile!.vault, name: vfile!.name, conn_id: connId, picks: ps, rules: rules(),
+                                                        create_mounts: createMounts, delete_missing: deleteMissing });
+  const targetConn = target?.ref?.conn_id ?? null;
+  // A different connection on the target side makes the preview meaningless
+  useEffect(() => { setVpreview(null); setVapplied(null); setConfirmed(false); }, [targetConn]);
+
+  async function runVaultPreview() {
+    if (!vfile || !target?.ref) return;
+    const ps = chosenPicks();
+    setBusy(true); setError(null); setVapplied(null); setConfirmed(false);
+    const connId = target.ref.conn_id;
+    try { setVpreview({ sections: (await api.vaultImportPreview(vbody(ps, connId), reveal)).sections, picks: ps, connId, label: target.label }); }
+    catch (e) { setError((e as Error).message); setVpreview(null); }
+    finally { setBusy(false); }
+  }
+
+  async function runVaultImport() {
+    if (!vfile || !vpreview || target?.ref?.conn_id !== vpreview.connId) return;
+    const expected = vpreview.sections.map((x) => x.state !== "existing" ? {}
+      : Object.fromEntries(x.plans.filter((p) => p.status === "ready").map((p) => [p.path, p.target.state === "absent" ? null : p.target.version])));
+    setBusy(true); setError(null);
+    try { setVapplied((await api.vaultImportApply(vbody(vpreview.picks, vpreview.connId), expected)).sections); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
   const setT = (i: number, patch: Partial<Transform>) => { setTransforms(transforms.map((t, j) => (j === i ? { ...t, ...patch } : t))); stale(); };
   const move = (i: number, d: -1 | 1) => {
     const n = [...transforms];
@@ -330,7 +450,10 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
       <p className="subtle">Write an export into a mount, after leaving out and changing what you choose. Like copying: values are merged into each target secret with check-and-set, and keys only on the target are kept, unless you choose to delete what isn’t in the file.</p>
 
       <h3 className="editor-h">1. File</h3>
-      {file ? (
+      {vfile ? (
+        <div className="conn-chip file-chip"><span className="dot ok" /><div className="who"><VaultFileSummary f={vfile} /></div>
+          <button type="button" className="btn ghost small" onClick={() => { setVfile(null); stale(); }}>Change</button></div>
+      ) : file ? (
         <div className="conn-chip file-chip"><span className="dot ok" /><div className="who"><FileSummary f={file} /></div>
           <button type="button" className="btn ghost small" onClick={() => { setFileId(null); stale(); }}>Change</button></div>
       ) : (
@@ -341,7 +464,7 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
               {files.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
             </select>
           )}
-          <FileLoader onLoaded={(f) => { onFile(f); setFileId(f.id); stale(); }} />
+          <FileLoader onLoaded={(f) => { onFile(f); setFileId(f.id); stale(); }} onVault={openVault} />
         </div>
       )}
 
@@ -350,6 +473,34 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
         <select value={target?.side} aria-label="Import into" onChange={(e) => { setTo(e.target.value as "left" | "right"); stale(); }}>
           {usable.map((s) => <option key={s.side} value={s.side}>{s.side === "left" ? "◧ " : ""}{s.label}{s.side === "right" ? " ◨" : ""}</option>)}
         </select>
+      )}
+      {vfile && (
+        <>
+          <p className="subtle">A Vault export names its own mounts: the side’s mount is ignored, and each mount goes where the table says. Namespaces are relative to the one you signed in to; Lockstep never creates namespaces.</p>
+          <table className="vx-picks">
+            <thead><tr><th>Import</th><th>From the file</th><th>Into namespace</th><th>Into mount</th></tr></thead>
+            <tbody>
+              {picks.map((p, i) => {
+                const src = where(p.namespace, p.mount);
+                const sec = vfile.vault.sections[i];
+                return (
+                  <tr key={src} className={p.on ? "" : "off"}>
+                    <td><input type="checkbox" checked={p.on} aria-label={`Import ${src}`} onChange={(e) => setPick(i, { on: e.target.checked })} /></td>
+                    <td><span className="mono">{src}</span> <span className="subtle">KV v{sec.kv_version} · {plural(sec.export.secrets.length, "secret")}</span></td>
+                    <td><input className="mono narrow" type="text" value={p.target_namespace} disabled={!p.on} placeholder="(the one you signed in to)"
+                               aria-label={`Target namespace for ${src}`} onChange={(e) => setPick(i, { target_namespace: e.target.value })} /></td>
+                    <td><input className="mono" type="text" value={p.target_mount} disabled={!p.on}
+                               aria-label={`Target mount for ${src}`} onChange={(e) => setPick(i, { target_mount: e.target.value })} /></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <label className="inline-check">
+            <input type="checkbox" checked={createMounts} onChange={(e) => { setCreateMounts(e.target.checked); stale(); }} />
+            Create missing mounts <span className="subtle">(as KV v2, with the exported description and settings; existing mounts keep theirs)</span>
+          </label>
+        </>
       )}
 
       <h3 className="editor-h">3. Rules <span className="subtle">(optional)</span></h3>
@@ -417,12 +568,18 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
 
       {error && <div className="notice error" role="alert">{error}</div>}
       <div className="row">
-        <button type="button" className="btn primary" disabled={busy || !file || !target?.ref} onClick={runPreview}>
-          {busy && !preview && <span className="spinner" />} Preview import
+        <button type="button" className="btn primary" disabled={busy || !(file || vfile) || !target?.ref || (vfile !== null && !picks.some((p) => p.on))}
+                onClick={vfile ? runVaultPreview : runPreview}>
+          {busy && !preview && !vpreview && <span className="spinner" />} Preview import
         </button>
       </div>
 
-      {preview && !applied && (
+      {vfile && vpreview && !vapplied && (
+        <VaultPreview sections={vpreview.sections} reveal={reveal} deleteMissing={deleteMissing} targetLabel={vpreview.label}
+                      confirmed={confirmed} onConfirm={setConfirmed} busy={busy} onImport={runVaultImport} />
+      )}
+      {vfile && vapplied && <VaultApplied sections={vapplied} />}
+      {!vfile && preview && !applied && (
         <div className="import-preview">
           <div className="notice info">
             {preview.prepared.secrets} secret{preview.prepared.secrets === 1 ? "" : "s"} after the rules
@@ -448,7 +605,7 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
           )}
         </div>
       )}
-      {applied && (
+      {!vfile && applied && (
         <div className="import-preview" role="status">
           <div className={`notice ${applied.summary.applied ? "info" : "warn"}`}>
             {applied.summary.applied - deleted} written{deleted > 0 && `, ${deleted} deleted`}{applied.summary.conflict + applied.summary.denied + applied.summary.error > 0 &&
@@ -474,6 +631,97 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
         </div>
       )}
     </section>
+  );
+}
+
+const STATE_LABEL = { existing: "Existing mount", new: "New mount (KV v2)", skipped: "Skipped" } as const;
+
+function SectionHead({ s }: { s: { namespace: string; mount: string; target_namespace: string; target_mount: string } }) {
+  const src = where(s.namespace, s.mount);
+  const dst = where(s.target_namespace, s.target_mount);
+  return <span className="mono">{src === dst ? src : <>{src} <span className="dir-r">→</span> {dst}</>}</span>;
+}
+
+function VaultPreview({ sections, reveal, deleteMissing, targetLabel, confirmed, onConfirm, busy, onImport }: {
+  sections: SectionPreview[]; reveal: boolean; deleteMissing: boolean; targetLabel: string;
+  confirmed: boolean; onConfirm: (v: boolean) => void; busy: boolean; onImport: () => void;
+}) {
+  const live = sections.filter((x) => x.state === "existing");
+  const ready = live.flatMap((x) => x.plans.filter((p) => p.status === "ready"));
+  const dels = ready.filter((p) => p.action === "delete").length;
+  const writes = ready.length - dels + sections.filter((x) => x.state === "new").reduce((a, x) => a + (x.prepared?.secrets ?? 0), 0);
+  const same = live.reduce((a, x) => a + x.plans.filter((p) => p.status === "noop" && p.action !== "delete").length, 0);
+  const blocked = live.reduce((a, x) => a + x.plans.filter((p) => !["ready", "noop"].includes(p.status)).length, 0);
+  const labels = live.reduce((a, x) => a + x.labels.length, 0);
+  const created = sections.filter((x) => x.state === "new").length;
+  const skipped = sections.filter((x) => x.state === "skipped").length;
+  const actions = [writes && `write ${plural(writes, "secret")}`, dels && `delete ${plural(dels, "secret")}`,
+                   labels && `restore ${plural(labels, "label")}`, created && `create ${plural(created, "mount")}`].filter(Boolean) as string[];
+  const what = actions.length > 1 ? `${actions.slice(0, -1).join(", ")} and ${actions[actions.length - 1]}` : actions[0] ?? "";
+  return (
+    <div className="import-preview">
+      <div className="notice info">
+        {writes} to write, {same} already the same{deleteMissing && `, ${dels} to delete`}{labels > 0 && `, ${plural(labels, "label")} to restore`}
+        {blocked > 0 && `, ${blocked} can’t be done`}{created > 0 && `, ${plural(created, "mount")} to create`}{skipped > 0 && `, ${plural(skipped, "mount")} skipped`}.
+      </div>
+      {dels > 0 && <div className="notice warn">{plural(dels, "secret")} on the target {dels === 1 ? "isn’t" : "aren’t"} in the file and will be deleted.</div>}
+      {sections.map((x) => (
+        <div key={where(x.namespace, x.mount)} className="vx-section">
+          <div className="section-head plan-head"><SectionHead s={x} />
+            <span className={`badge ${x.state === "new" ? "equal" : x.state === "skipped" ? "error" : "unknown"}`}>{STATE_LABEL[x.state]}</span></div>
+          {x.state === "skipped" && <div className="subtle">{x.reason}</div>}
+          {x.state === "new" && <div className="subtle">{plural(x.prepared?.secrets ?? 0, "secret")} will be written into the new mount.</div>}
+          {x.warnings.map((w) => <div key={w} className="notice warn">{w}</div>)}
+          {x.prepared?.problems.map((p) => <div key={p.path} className="notice error">Left out <span className="mono">{p.path}</span>: {p.message}</div>)}
+          {x.labels.length > 0 && <div className="subtle">Custom metadata restored on {plural(x.labels.length, "unchanged secret")}: <span className="mono">{x.labels.join(", ")}</span></div>}
+          {x.state === "existing" && <PlanList plans={x.plans.filter((p) => p.status !== "noop")} reveal={reveal} />}
+        </div>
+      ))}
+      {actions.length > 0 && (
+        <div className="row">
+          <label className="confirm"><input type="checkbox" checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} />
+            {what[0].toUpperCase() + what.slice(1)} in <strong>{targetLabel}</strong></label>
+          <span className="spacer" />
+          <button type="button" className="btn primary" disabled={!confirmed || busy} onClick={onImport}>{busy && <span className="spinner" />} Import</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VaultApplied({ sections }: { sections: SectionResult[] }) {
+  const results = sections.flatMap((x) => x.result?.results ?? []);
+  const deleted = results.filter((r) => r.action === "delete" && r.status === "applied").length;
+  const written = results.filter((r) => r.status === "applied").length - deleted;
+  const notWritten = results.filter((r) => !["applied", "noop"].includes(r.status)).length + sections.reduce((a, x) => a + x.not_written.length, 0);
+  const created = sections.filter((x) => x.created).length;
+  const labels = sections.reduce((a, x) => a + x.labels_restored, 0);
+  const failed = sections.filter((x) => x.error).length + sections.reduce((a, x) => a + x.labels_failed.length, 0);
+  const parts = [created && `${plural(created, "mount")} created`, `${plural(written, "secret")} written`, deleted && `${deleted} deleted`,
+                 labels && `${plural(labels, "label")} restored`, notWritten && `${notWritten} not written`].filter(Boolean);
+  return (
+    <div className="import-preview" role="status">
+      <div className={`notice ${failed || notWritten ? "warn" : "info"}`}>{parts.join(", ")}.</div>
+      {sections.map((x) => {
+        const res = x.result?.results ?? [];
+        const wrote = res.some((r) => r.status === "applied") || x.labels_restored > 0;
+        const missed = res.some((r) => !["applied", "noop"].includes(r.status)) || x.not_written.length > 0 || x.labels_failed.length > 0;
+        const [badge, label] = x.error ? ["error", "Not imported"] : missed ? ["different", wrote ? "Partly written" : "Not written"]
+          : wrote ? ["equal", x.created ? "Created and written" : "Written"] : ["unknown", x.created ? "Created, nothing to write" : "Nothing to write"];
+        return (
+        <div key={where(x.namespace, x.mount)} className="vx-section">
+          <div className="section-head plan-head"><SectionHead s={x} />
+            <span className={`badge ${badge}`}>{label}</span></div>
+          {x.error && <div className="notice error">{x.error}</div>}
+          {x.not_written.map((r) => <div key={r.path} className="subtle"><span className="mono">{r.path}</span>: not written: {r.message}</div>)}
+          {x.labels_failed.length > 0 && <div className="notice warn">Custom metadata not written on <span className="mono">{x.labels_failed.join(", ")}</span></div>}
+          {(x.result?.results ?? []).filter((r) => r.status !== "applied").map((r) => (
+            <div key={r.path} className="subtle"><span className="mono">{r.path}</span>: {r.message}</div>
+          ))}
+        </div>
+        );
+      })}
+    </div>
   );
 }
 

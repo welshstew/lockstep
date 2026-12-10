@@ -420,7 +420,7 @@ def _audit(ctx: _Ctx, plan: ChangePlan, result: ChangeResult, plan_id: str | Non
                   "source_identity": sconn.display_name, "source_auth": sconn.auth_method},
         "source": {"vault": sconn.name, "url": sconn.url, "mount": plan.source.mount,
                    "path": plan.source.path, "version": plan.source.version},
-        "target": {"vault": tconn.name, "url": tconn.url, "mount": plan.target.mount,
+        "target": {"vault": tconn.name, "url": tconn.url, "namespace": tconn.namespace, "mount": plan.target.mount,
                    "path": plan.target.path, "old_version": result.old_version,
                    "new_version": result.new_version},
         "action": plan.action,

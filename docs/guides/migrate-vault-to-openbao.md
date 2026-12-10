@@ -7,7 +7,7 @@ The hard part is knowing you're finished. Did every secret arrive, with every ke
 
 This guide does the migration with [Lockstep](https://getlockstep.cloud), and checks it, with Vault on one side and OpenBao on the other:
 1. check what the OpenBao cluster is missing before you start;
-2. copy each KV v2 mount;
+2. copy the KV mounts, all at once or one at a time;
 3. prove the two sides match, and keep proving it until the cutover;
 4. compare policies and configuration.
 
@@ -16,10 +16,10 @@ Every command below was run against Vault 1.21 and OpenBao 2.7.
 ## Install Lockstep
 
 ```sh
-pipx install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
 ```
 
-Or run the CLI from the image: `docker run --rm -it --entrypoint lockstep ghcr.io/welshstew/lockstep:1.1.0 --help`. See [Command line](../cli.md#install).
+Or run the CLI from the image: `docker run --rm -it --entrypoint lockstep ghcr.io/welshstew/lockstep:1.2.0 --help`. See [Command line](../cli.md#install).
 
 Lockstep's commands log in with tokens, userpass, LDAP or JWT. The examples use tokens:
 
@@ -50,7 +50,45 @@ Every `left only` line is something the migration has to create on OpenBao. Chec
 - **Plugins OpenBao doesn't have.** OpenBao doesn't ship every plugin Vault does. On our OpenBao 2.7.3 test cluster, `ldap`, `aws`, `azure` and `gcp` weren't in the plugin catalog. Run `bao plugin list` on yours. Anything missing needs another plan (an external plugin, or a different auth method) before cutover.
 - **Fields only one product reports.** Vault and OpenBao return slightly different settings for the same thing. For example, OpenBao adds a `status` to JWT and OIDC auth configuration, and PKI roles have fields only one product has. In engine roles and auth configuration, Lockstep doesn't count a field that only one server returns as a difference. The web UI lists these fields as "not compared".
 
-## 2. Copy a KV v2 mount
+## 2. Copy the KV mounts
+
+### All of them at once
+
+A [Vault export](../usage.md#vault-exports) holds many KV mounts in one encrypted file, with each secret's custom metadata and each mount's settings:
+
+```sh
+lockstep export --vault-addr https://vault.example.com --vault-token-file ~/.vault-token \
+    --all-mounts -o vault.json --key-file vault.key
+```
+
+```text
+Key written to vault.key. Keep it apart from the export.
+Exported 41 secrets (95 keys) from 7 mounts of https://vault.example.com to vault.json (encrypted).
+  app-config: not exported, deleted (latest version): retired/thing
+```
+
+Preview the import. `--create-mounts` creates the mounts OpenBao doesn't have yet, as KV v2, so you don't have to:
+
+```sh
+lockstep import vault.json --vault-addr https://openbao.example.com \
+    --key-file vault.key --create-mounts --dry-run
+```
+
+```text
+app-config: existing mount
+  …
+apps-baseline: new mount (KV v2)
+  …
+legacy-kv: skipped, legacy-kv is a KV v1 mount: Lockstep writes only KV v2
+30 to write, 10 already the same, 2 mounts to create, 1 section skipped.
+Dry run: nothing written.
+```
+
+Run it again without `--dry-run` to write. Mounts that already exist on OpenBao keep their settings, and a KV v1 mount there is skipped. To choose mounts, use `--mount 'app-*'` or `--exclude-mount` on the export, or `--only-mount` on the import; `--map-mount OLD=NEW` renames one. For namespaces, see [below](#namespaces).
+
+Only KV secrets move this way: recreate policies, auth methods and other secrets engines separately ([step 4](#4-policies-and-configuration)).
+
+### One mount at a time
 
 **From KV v1?** Lockstep reads KV v1 mounts (*KV v1, read-only*) but never writes them, so create a KV v2 mount on OpenBao, compare the KV v1 mount with it, and copy across: a copy from KV v1 into KV v2 goes through the usual review and check-and-set write. **Already have `vault kv get -format=json` output** from your own scripts? Import it as it is: one file per secret, a folder of them, or one object of path to output. See [output of vault kv get](../usage.md#output-of-vault-kv-get).
 
@@ -152,6 +190,8 @@ The built-in `default` policy differs between the two products. Vault's grants t
 ## Namespaces
 
 OpenBao 2.3 and later has namespaces, with the same API as Vault Enterprise. Lockstep signs in to a namespace with `--left-namespace` and `--right-namespace` (or the **Namespace** field in the web UI). So you can migrate and compare one namespace at a time, or check that `team-a` on Vault matches `team-a` on OpenBao.
+
+A Vault export can cover them all: `lockstep export --all-mounts --namespaces` includes every child namespace, and the import puts each mount in the namespace of the same name. To put a Vault that has no namespaces into one on OpenBao, sign in to it when you import (`--vault-namespace team-a`). Lockstep never creates namespaces: create them first with `bao namespace create`.
 
 ## Try it on the demo
 

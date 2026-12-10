@@ -78,9 +78,10 @@ class ExportOut(BaseModel):
     skipped: ex.ExportSkipped
 
 
-def _check(body: ExportRequest, session: SessionData, settings: Settings):
-    """The connection and age keys for an export, after the export policy and the protection asked for."""
-    conn = get_connection(session, body.side.conn_id)
+def _check(body: ExportRequest, session: SessionData, settings: Settings, conn_id: str | None = None):
+    """The connection and age keys for an export (a mount export's side, or `conn_id`), after the
+    export policy and the protection asked for."""
+    conn = get_connection(session, conn_id or body.side.conn_id)
     recipients = _recipients(body, settings) if body.encrypt else []
     if body.encrypt and body.passphrase is not None:
         if recipients:
@@ -129,12 +130,13 @@ def _source(conn, mount: str) -> ex.ExportSource:
                            namespace=conn.namespace, mount=mount, identity=conn.display_name or conn.auth_method)
 
 
-def _seal(packed: ex.Packed, scheme: str, body: ExportRequest, recipients: list[str]) -> tuple[dict, str | None]:
+def _seal(packed: ex.Packed, scheme: str, body: ExportRequest, recipients: list[str],
+          envelope: type[ex.EncryptedExport] | None = None) -> tuple[dict, str | None]:
     if scheme == "age":
-        return ex.seal_age(packed, recipients).dump(), None
+        return ex.seal_age(packed, recipients, envelope).dump(), None
     if scheme == "passphrase":
-        return ex.seal_passphrase(packed, body.passphrase or "").dump(), None
-    env, key = ex.seal_key(packed)
+        return ex.seal_passphrase(packed, body.passphrase or "", envelope).dump(), None
+    env, key = ex.seal_key(packed, envelope)
     return env.dump(), key
 
 
@@ -280,8 +282,17 @@ class OpenOut(BaseModel):
     encrypted: bool
 
 
+def _not_a_vault_export(obj: Any) -> None:
+    from ..vaultexport import is_vault_export
+    if is_vault_export(obj):
+        raise HTTPException(400, detail={"message": "This is a Vault export: open it under “Import into a Vault” "
+                                                    "on the Export & import tab.", "needs_key": False,
+                                         "vault_export": True})
+
+
 @router.post("/api/exports/open", response_model=OpenOut)
 async def open_export(body: OpenRequest):
+    _not_a_vault_export(body.file)
     try:
         doc = await asyncio.to_thread(ex.load, body.file, body.key)
     except ex.ExportError as e:
@@ -305,6 +316,8 @@ class KvGetRequest(BaseModel):
 async def from_kv_get(body: KvGetRequest):
     """Read `vault kv get -format=json` output (one file, a folder's files, or an object of
     path: output) as an export, to compare against or import. Nothing is kept."""
+    for f in body.files:
+        _not_a_vault_export(f.content)
     try:
         doc = await asyncio.to_thread(kvdump.convert, [(f.name, f.content) for f in body.files], body.name, _tool())
     except ex.ExportError as e:

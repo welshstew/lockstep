@@ -971,3 +971,83 @@ export interface DriftBaseline {
   issuer?: { name: string; key_id: string } | null;
   signature?: string | null;
 }
+
+// --------------------------------------------------------------------------- Vault exports
+
+/** One KV mount in a Vault export. */
+export interface MountSection {
+  namespace: string;
+  mount: string;
+  kv_version: "1" | "2";
+  description: string;
+  settings: { max_versions: number | null; cas_required: boolean | null; delete_version_after: string | null } | null;
+  export: ExportDoc;
+}
+
+/** Many KV mounts of one Vault in one file (lockstep.vault-export). */
+export interface VaultExportDoc {
+  $schema?: string | null;
+  format: "lockstep.vault-export";
+  version: 1;
+  created_at: string;
+  tool: string;
+  vault: string;
+  url: string | null;
+  namespace: string | null;
+  identity: string;
+  sections: MountSection[];
+  denied: { mounts: string[]; namespaces: string[] };
+}
+
+/** A Vault export opened in this page (memory only, never stored). */
+export interface LoadedVaultFile {
+  id: string;
+  name: string;
+  encrypted: boolean;
+  vault: VaultExportDoc;
+}
+
+export interface VaultExportResult {
+  filename: string;
+  file: Record<string, unknown>;
+  scheme: "key" | "passphrase" | "age" | "none";
+  key: string | null;
+  mounts: number;
+  namespaces: number;
+  secrets: number;
+  keys: number;
+  sections: { namespace: string; mount: string; secrets: number; skipped: ExportSkipped }[];
+  denied: { mounts: string[]; namespaces: string[] };
+  settings_unread: string[];
+}
+
+/** A section of the file to import, and where to (namespaces relative to the connection's). */
+export interface VaultPick { namespace: string; mount: string; target_namespace: string; target_mount: string }
+
+export interface SectionPreview extends VaultPick {
+  state: "existing" | "new" | "skipped";
+  reason: string;
+  prepared: ImportPreview["prepared"] | null;
+  plans: ChangePlan[];
+  warnings: string[];
+  labels: string[];
+}
+
+export interface SectionResult extends VaultPick {
+  created: boolean;
+  error: string | null;
+  result: ApplyResult | null;
+  labels_restored: number;
+  labels_failed: string[];
+  not_written: { path: string; status: string; message: string }[];
+}
+
+export interface VaultImportRequest {
+  export: VaultExportDoc;
+  name: string;
+  conn_id: string;
+  picks: VaultPick[];
+  rules: ImportRules;
+  create_mounts: boolean;
+  delete_missing: boolean;
+}

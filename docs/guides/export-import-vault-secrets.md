@@ -6,7 +6,7 @@ Sooner or later a whole set of secrets has to move. A new test environment needs
 The `vault` CLI can do this one secret at a time. A script that loops over `vault kv get -format=json` and `vault kv put` works, but the values sit in plain text, nothing previews what's about to change, and a rerun overwrites whatever someone changed in the meantime.
 
 This guide does it with [Lockstep](https://getlockstep.cloud), in the web UI or from the command line:
-- export a KV v2 mount (or part of one) to a file, encrypted by default;
+- export a KV v2 mount (or part of one, or [many mounts at once](#export-many-mounts-at-once)) to a file, encrypted by default;
 - compare a live Vault against that file;
 - import it elsewhere, with rules that leave things out and rewrite paths, key names and values.
 
@@ -55,6 +55,26 @@ An export is JSON. It holds each secret's current data, version and update time,
 Encrypted files use AES-256-GCM with a random 256-bit key (`lsk1.` plus 43 characters), or with a key derived from a passphrase by Argon2id, or are an age file inside the envelope. A small header stays readable (the Vault name, mount, prefix, number of secrets and time) so you can tell files apart. Editing it makes the file fail to open.
 
 **Plain-text exports** (**Nothing (plain text)**, or `--no-encrypt`) hold every value in the clear. Treat them like the secrets themselves. The web app allows them only where an admin has said so: `LOCKSTEP_EXPORT_MODE` is `encrypted` by default, and `any` allows plain exports (chart value `exportMode`). A preset's `export` setting (`any`, `encrypted` or `off`) replaces it for one Vault, so plain exports can be allowed from dev and exports turned off for prod. The CLI uses your own token and isn't affected. Every export is audit-logged: who exported what, and whether it was encrypted. Values are never logged.
+
+## Export many mounts at once
+
+A **Vault export** puts many KV mounts in one file, to seed a new cluster or move to OpenBao. It includes each secret's custom metadata and each mount's settings.
+
+**In the web UI:** on the **Export & import** tab, under **What to export**, choose **Many mounts (a Vault export)**. To import it, open the file under **Import into a Vault**: a table lists its mounts, and you choose which to import, and into which namespace and mount. Tick **Create missing mounts** to create the ones the target doesn't have, then preview.
+
+**From the terminal:**
+
+```sh
+lockstep export --vault-addr https://vault-old.example.com --all-mounts \
+    -o vault.json --key-file vault.key
+
+lockstep import vault.json --vault-addr https://vault-new.example.com \
+    --key-file vault.key --create-mounts --dry-run
+```
+
+`--mount 'app-*'` and `--exclude-mount` choose mounts, and `--namespaces` includes child namespaces. The rules below apply inside every mount. New mounts are created as KV v2; namespaces are never created, and mounts that already exist keep their settings. For disaster recovery, take a Raft snapshot instead.
+
+A Vault export can't be compared with a live Vault: for that, export a single mount. See [Vault exports](../usage.md#vault-exports) and the [command-line reference](../cli.md#vault-exports).
 
 ## Compare a Vault against an export
 

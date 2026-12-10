@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 1.1.0
-appVersion: "1.1.0"
+version: 1.2.0
+appVersion: "1.2.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,18 +17,16 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:1.1.0
+      image: ghcr.io/welshstew/lockstep:1.2.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
     - kind: added
-      description: "CLI: lockstep policy review reads an OpenTofu or Terraform plan and says what it does to access, with secrets affected and who holds each policy when given a Vault"
+      description: "Vault exports: many KV mounts (optionally across namespaces) in one encrypted file, with labels and mount settings, from the CLI or the Export & import tab"
     - kind: added
-      description: "CLI: lockstep policy diff --tofu-state finds policies in Vault that no OpenTofu state manages"
-    - kind: changed
-      description: "App: Browse snippets for OpenTofu and Terraform keep secret values out of state (write-only data_json_wo)"
+      description: "Vault import: preview by mount, map mounts and namespaces, create missing KV v2 mounts; never creates namespaces or writes KV v1"
     - kind: security
-      description: "Base images rebuilt on the latest Red Hat Hardened Images (expat fixes)"
+      description: "Writes to paths with an empty, . or .. segment are refused, so they can't get around a preset's write rules"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

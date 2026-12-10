@@ -133,6 +133,8 @@
               <dd>A folder tree of one mount, versions with diffs and roll back, metadata, one-time sharing.</dd>
               <dt>Export and import</dt>
               <dd>Exports encrypted with a one-time key, a passphrase or your team’s age keys. Imports that turn <code>dev</code> into <code>test</code> on the way, from an export or <code>vault kv get</code> output.</dd>
+              <dt>Move a whole Vault</dt>
+              <dd>Every KV engine, across namespaces if you like, in one encrypted file. Import it into another Vault or OpenBao: choose where each engine goes, and create the missing ones.</dd>
             </dl>
           </div>
           <div class="job">
@@ -224,6 +226,30 @@ staging · app-config/payments/db   from prod · app-config/payments/db
   Written: v8 (1 key).</code></pre>
         </div>
       </div>
+      <div class="wrap row flip cli-row">
+        <div class="copy">
+          <h2>Move a whole Vault’s secrets</h2>
+          <p>Seed a new cluster, or move from Vault to OpenBao. One encrypted file holds every KV engine you choose, with its settings and each secret’s metadata. The import previews every engine, creates the missing ones as KV&nbsp;v2, and can put them in a namespace. It writes nothing until you confirm, and engines that are already there keep their settings.</p>
+          <p>The web UI does it too, on the Export &amp; import tab.</p>
+          <p><a href="/docs/usage/#vault-exports">Docs: Vault exports</a> · <a href="/guides/migrate-vault-to-openbao/">Guide: migrate to OpenBao</a></p>
+        </div>
+        <div class="shot">
+<pre class="term" aria-label="A terminal session exporting every KV mount of a Vault and previewing the import into OpenBao"><code><span class="prompt">$</span> lockstep export --vault-addr https://vault.example.com \
+    --all-mounts -o vault.json --key-file vault.key
+Exported 41 secrets (95 keys) from 7 mounts of
+https://vault.example.com to vault.json (encrypted).
+
+<span class="prompt">$</span> lockstep import vault.json --vault-addr https://bao.example.com \
+    --key-file vault.key --create-mounts --dry-run
+app-config: existing mount
+  …
+apps-baseline: new mount (KV v2)
+  …
+30 to write, 10 already the same, 2 mounts to create,
+1 section skipped.
+Dry run: nothing written.</code></pre>
+        </div>
+      </div>
     </section>
 
     <section class="built">
@@ -263,11 +289,11 @@ open http://localhost:8080</code></pre>
           </div>
           <div class="span">
             <h3>Command line</h3>
-<pre><code>pipx install "git+https://github.com/welshstew/lockstep@v1.1.0#subdirectory=backend"
+<pre><code>pipx install "git+https://github.com/welshstew/lockstep@v1.2.0#subdirectory=backend"
 lockstep compare --help
 
 # or run it from the image
-docker run --rm -it --entrypoint lockstep ghcr.io/welshstew/lockstep:1.1.0 --help</code></pre>
+docker run --rm -it --entrypoint lockstep ghcr.io/welshstew/lockstep:1.2.0 --help</code></pre>
           </div>
         </div>
         <p class="more">Configuration, authentication, deployment and <a href="/docs/cli/">command-line</a> guides are in the <a href="/docs/">documentation</a>.</p>
@@ -289,9 +315,9 @@ docker run --rm -it --entrypoint lockstep ghcr.io/welshstew/lockstep:1.1.0 --hel
           <li><a href="/guides/detect-vault-secret-drift-in-ci/">Detecting secret drift in CI</a>
             <span>Fail a pipeline only on new drift, with a GitHub Action, signed baselines and SARIF, or check on a schedule.</span></li>
           <li><a href="/guides/export-import-vault-secrets/">Exporting, importing and migrating Vault secrets</a>
-            <span>Exports encrypted with a key, a passphrase or age, comparing against a backup, and promoting dev to test.</span></li>
+            <span>One mount or a whole Vault, encrypted with a key, a passphrase or age. Compare against a backup, or promote dev to test.</span></li>
           <li><a href="/guides/migrate-vault-to-openbao/">Migrating from Vault to OpenBao, verified</a>
-            <span>Check what OpenBao lacks, copy each mount, prove every secret arrived, then compare policies.</span></li>
+            <span>Check what OpenBao lacks, move every mount in one file, prove every secret arrived, then compare policies.</span></li>
           <li><a href="/guides/build-a-comparison-profile/">Building a comparison profile</a>
             <span>Let Lockstep read both sides and suggest the rules, pick what to ignore, and reuse the profile in CI.</span></li>
           <li><a href="/guides/compare-environments-after-a-rename/">Comparing environments after an application is renamed</a>
