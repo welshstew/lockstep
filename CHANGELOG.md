@@ -19,6 +19,7 @@ Lockstep now moves a Vault's KV secrets wholesale. A **Vault export** puts many 
 
 ### Security
 - **Paths with an empty, `.` or `..` segment are refused for every write** (sync, imports, Vault imports), with or without a preset. HTTP clients and Vault normalise those segments away, so `dev/../prod` could pass a preset's `dev/**` write rule and write to `prod`.
+- **Base images:** the latest Red Hat Hardened Image builds, with the glibc fix (CVE-2026-136270).
 
 ## [1.1.0] - 2026-12-09
 

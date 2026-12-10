@@ -27,6 +27,8 @@ annotations:
       description: "Vault import: preview by mount, map mounts and namespaces, create missing KV v2 mounts; never creates namespaces or writes KV v1"
     - kind: security
       description: "Writes to paths with an empty, . or .. segment are refused, so they can't get around a preset's write rules"
+    - kind: security
+      description: "Base images rebuilt on the latest Red Hat Hardened Images (glibc fix)"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud
