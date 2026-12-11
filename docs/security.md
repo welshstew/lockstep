@@ -112,4 +112,4 @@ The default policy already allows `sys/internal/ui/mounts` (mount list fallback)
 
 - **Base images:** the app runs on **Red Hat Hardened Images**: distroless, non-root (65532), no shell or package manager. It works with a read-only root filesystem and all capabilities dropped. The system `pip` is removed from the runtime image.
 - **Pinning and signatures:** every base and scanner image is pinned by multi-arch digest. Red Hat images are **signature-verified with cosign** on every scan.
-- **Scanning:** each pull request runs Grype and Trivy (image and repository files), pip-audit, npm audit, bandit and gitleaks. It fails on fixable HIGH/CRITICAL findings, and accepted risks must carry an expiry date. See [development](development.md#security-scanning).
+- **Scanning:** each pull request runs Grype and Trivy (image and repository files), pip-audit, npm audit, bandit and gitleaks. It fails on fixable HIGH/CRITICAL findings, and accepted risks must carry an expiry date. A weekly scan repeats this and checks the published image. See [development](development.md#security-scanning).

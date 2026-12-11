@@ -3,6 +3,9 @@
 
 The gate lives here rather than in each tool's exit code, so local and CI runs
 fail on exactly the same findings.
+
+    scan/summarize.py [reports]           # everything scripts/scan.sh wrote
+    scan/summarize.py --published DIR     # only the published image's grype-image.json
 """
 
 from __future__ import annotations
@@ -73,8 +76,8 @@ def trivy(path: Path, name: str) -> Section:
     return sec
 
 
-def grype(path: Path) -> Section:
-    sec = Section("Grype image (app)")
+def grype(path: Path, name: str = "Grype image (app)") -> Section:
+    sec = Section(name)
     try:
         data = load(path) or {}
     except Exception as e:  # noqa: BLE001
@@ -240,9 +243,9 @@ def grype_allowlist(path: Path) -> Section:
     return sec
 
 
-def main(rdir: str) -> int:
+def main(rdir: str, published: bool = False) -> int:
     r = Path(rdir)
-    sections = [
+    sections = [grype(r / "grype-image.json", "Grype published image")] if published else [
         cosign(r / "cosign.json"),
         grype(r / "grype-image.json"),
         grype_allowlist(Path(".grype.yaml")),
@@ -283,4 +286,8 @@ def main(rdir: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "reports"))
+    args = sys.argv[1:]
+    published = args[:1] == ["--published"]
+    if published:
+        args = args[1:]
+    sys.exit(main(args[0] if args else "reports", published))

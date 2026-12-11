@@ -226,6 +226,8 @@ Three workflows run on every pull request and on `main`, on GitHub Actions (`.gi
 | `tests.yml` | The backend test suite (`make test`) in the test image, against the seeded Vaults and Dex. The tests that need a real k3s token are skipped. | `backend-test-reports` (JUnit, Vault/Dex/seed logs) |
 | `e2e.yml` | Starts the whole demo stack and runs the browser tests | `e2e-reports` (JUnit, failure screenshots, app and seed logs) |
 
+On GitHub, `weekly-scan.yml` also runs every Monday, as new CVEs turn up between changes. It runs the same security scan on `main`, and scans the published `latest` image with Grype (`scripts/scan-published.sh`), since a fresh build can have newer packages than the image people run. If either fails it opens an issue, or comments on the one that's open. Usually `make bump-base-images` and a patch release fix it. GitHub pauses scheduled workflows after 60 days without activity in the repository.
+
 The tests and e2e jobs each run the stack as their own compose project (`lockstep-tests-<run>`, `lockstep-ci-<run>`) with `compose.ci.yaml`, which publishes **no ports**, so runs can't clash with each other or with other services on the CI host. Nothing is bind-mounted (Dex's config and the tests are baked into images), because a runner's Docker host can't see the job's checkout. The stack is removed, volumes included, at the end of every run.
 
 ## Releasing

@@ -1,0 +1,84 @@
+# Weekly: have any CVEs turned up since the last change?
+#
+# security.yml only runs when something changes. This runs it on main every week, and scans the
+# published image too: a fresh build can have newer packages than the image people run, and so
+# pass while that one is vulnerable. A failure opens (or comments on) an issue.
+name: weekly-scan
+
+on:
+  schedule:
+    - cron: "29 6 * * 1"   # Mondays, 06:29 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  main:
+    uses: ./.github/workflows/security.yml
+    secrets: inherit   # RH_REGISTRY_USER / RH_REGISTRY_TOKEN for Red Hat's registry
+    permissions:
+      contents: read
+      security-events: write
+
+  published:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan the published image
+        env:
+          CONTAINER_ENGINE: docker
+        run: scripts/scan-published.sh "ghcr.io/${{ github.repository_owner }}/lockstep:latest"
+      - name: Job summary
+        if: always()
+        run: cat reports/published/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: published-image-scan
+          path: reports/published
+          retention-days: 30
+
+  report:
+    needs: [main, published]
+    if: always() && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v8
+        continue-on-error: true   # a scan that failed early may have uploaded nothing
+        with:
+          path: scans
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAIN: ${{ needs.main.result }}
+          PUBLISHED: ${{ needs.published.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # What failed the gate. Not gitleaks: an issue shouldn't point at a leaked secret.
+          # In a code block, with backticks dropped, as CVE titles are other people's text.
+          found() {
+            find scans -name summary.md -path "*$1*" -exec cat {} + 2>/dev/null |
+              awk '/^## /{skip = /gitleaks/} !skip && (/^\| ❌/ || /^\*\*Error/)' |
+              tr -d '`' | cut -c1-250 | head -n 25
+          }
+          {
+            echo "The weekly security scan failed. Run: $RUN"
+            for s in "main:$MAIN:security-reports" "The published image:$PUBLISHED:published-image-scan"; do
+              IFS=: read -r what result dir <<<"$s"
+              printf '\n**%s:** %s\n' "$what" "$result"
+              [[ $result == failure ]] || continue
+              lines=$(found "$dir" || true)
+              printf '\n```\n%s\n```\n' "${lines:-No findings to list here: see the run.}"
+            done
+            printf '\nFor a CVE in a base image: run `make bump-base-images`, then release a patch version.\n'
+          } > body.md
+          cat body.md
+          title="Weekly security scan failed"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+          if [[ -n $n ]]; then gh issue comment "$n" --body-file body.md; else gh issue create --title "$title" --body-file body.md; fi
