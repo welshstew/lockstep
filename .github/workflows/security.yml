@@ -104,6 +104,19 @@ jobs:
             reports/summary.md
           retention-days: 30
 
+      - name: Give each Trivy scan its own code scanning category
+        # Code scanning rejects several runs of one tool in one category. A run that names its
+        # own keeps it; the rest get the upload's. The image scan stays in that one, so alerts
+        # already there are still closed when they're fixed.
+        if: always()
+        run: |
+          for f in reports/trivy-*.sarif; do
+            name=$(basename "$f" .sarif)
+            [[ -f $f && $name != trivy-image ]] || continue
+            jq --arg id "lockstep-scan/$name/" '.runs[].automationDetails = {id: $id}' "$f" > "$f.tmp"
+            mv "$f.tmp" "$f"
+          done
+
       - name: Upload SARIF to code scanning
         # Pull requests from forks get a read-only token, so they skip this step.
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

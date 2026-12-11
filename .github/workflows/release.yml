@@ -2,7 +2,8 @@
 #   1. the tag must match the versions in the repository (scripts/check-version.sh)
 #   2. the same security gate, backend tests and browser tests as every pull request
 #   3. a multi-arch image (linux/amd64, linux/arm64) pushed to ghcr.io/<owner>/lockstep,
-#      with an SBOM and provenance attached, and signed with cosign (keyless, GitHub OIDC)
+#      with an SBOM and provenance attached, and signed with cosign (keyless, GitHub OIDC);
+#      the X.Y and latest tags move to it only once it is signed
 #   4. the Helm chart pushed as an OCI artifact to ghcr.io/<owner>/charts/lockstep, signed
 #   5. a GitHub Release with that version's CHANGELOG.md section and install instructions
 name: release
@@ -87,10 +88,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
-          flavor: latest=${{ needs.verify.outputs.prerelease == 'false' }}
+          # Only the release's own tag: X.Y and latest move once the image is signed, below.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.verify.outputs.prerelease == 'false' }}
           labels: |
             org.opencontainers.image.title=Lockstep
             org.opencontainers.image.description=Compare, inspect and sync KV secrets across HashiCorp Vault clusters
@@ -109,7 +110,20 @@ jobs:
           sbom: true
       - uses: sigstore/cosign-installer@v3
       - name: Sign the image
-        run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"
+        run: scripts/cosign-sign.sh "$IMAGE@${{ steps.build.outputs.digest }}"
+      - name: Move the X.Y and latest tags to the signed image
+        if: needs.verify.outputs.prerelease == 'false'
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # One source, so buildx copies the index as it is: the digest, and so the signature, holds.
+          docker buildx imagetools create -t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+          for tag in "${VERSION%.*}" latest; do
+            got=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{.Manifest.Digest}}')
+            [[ $got == "$DIGEST" ]] || { echo "::error::$IMAGE:$tag is $got, not $DIGEST"; exit 1; }
+          done
 
   chart:
     needs: [verify, image]
@@ -166,7 +180,7 @@ jobs:
       - name: Sign the chart
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/charts/lockstep@${{ steps.push.outputs.digest }}"
+          scripts/cosign-sign.sh "ghcr.io/${{ github.repository_owner }}/charts/lockstep@${{ steps.push.outputs.digest }}"
 
   release:
     needs: [verify, image, chart]

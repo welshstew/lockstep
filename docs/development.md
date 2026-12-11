@@ -232,7 +232,7 @@ The tests and e2e jobs each run the stack as their own compose project (`lockste
 
 1. Set the new version in `charts/lockstep/Chart.yaml` (`version`, `appVersion` and the image in the `artifacthub.io/images` annotation), `backend/pyproject.toml` and `frontend/package.json`, and add a `## [X.Y.Z]` section to `CHANGELOG.md`. Rewrite the chart's `artifacthub.io/changes` annotation for the release (Artifact Hub shows it). `scripts/check-version.sh vX.Y.Z` checks the versions agree.
 2. Merge, publish to GitHub (`scripts/publish-github.sh …`), then tag the published commit `vX.Y.Z` on GitHub.
-3. `.github/workflows/release.yml` re-runs the security gate, backend tests and browser tests, builds the amd64 and arm64 image, pushes it to `ghcr.io/<owner>/lockstep` with an SBOM and provenance, pushes the chart to `oci://ghcr.io/<owner>/charts/lockstep`, signs both with cosign (keyless), and creates the GitHub Release from the changelog. A tag like `v0.2.0-rc.1` makes a pre-release (no `latest` tag).
+3. `.github/workflows/release.yml` re-runs the security gate, backend tests and browser tests, builds the amd64 and arm64 image, pushes it to `ghcr.io/<owner>/lockstep` with an SBOM and provenance, pushes the chart to `oci://ghcr.io/<owner>/charts/lockstep`, signs both with cosign (keyless), and creates the GitHub Release from the changelog. Signing is retried for several minutes if Sigstore can't be reached, and the `X.Y` and `latest` image tags move only once the image is signed. A tag like `v0.2.0-rc.1` makes a pre-release (no `latest` tag).
 
 ### Artifact Hub
 
