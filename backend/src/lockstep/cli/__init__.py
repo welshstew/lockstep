@@ -133,6 +133,7 @@ def parser() -> argparse.ArgumentParser:
                                      "The signature goes at the end; comments and layout stay. Changing a waiver "
                                      "afterwards breaks it, so `compare --waivers` refuses the file until it's signed again.")
     ws.add_argument("file", help="the waivers file (YAML)")
+    ws.add_argument("--config", action="store_true", help="it's for `config compare` or `policy diff`, not `compare`")
 
     a = sub.add_parser("apply", help="carry out the actions set in a report",
                        description="Carry out the actions set in a report from `lockstep compare`. Values are "
@@ -395,17 +396,19 @@ async def _baseline(args) -> int:
 
 
 async def _waivers(args) -> int:
+    from .config_report import ConfigWaiver
     path = args.file
-    wfile = drift_mod.load_waivers_file(path)  # refuses a file with mistakes
+    model, kind = (ConfigWaiver, "config-waivers") if args.config else (drift_mod.Waiver, "waivers")
+    wfile = drift_mod.load_waivers_file(path, model)  # refuses a file with mistakes
     keys = _env_keys()
     try:
         from .. import driftsign
-        issuer, signature = driftsign.sign("waivers", wfile.body(), keys)
+        issuer, signature = driftsign.sign(kind, wfile.body(), keys)
     except driftsign.SignatureProblem as e:
         raise CliError(str(e)) from e
     Path(path).write_text(drift_mod.signed_waivers_text(Path(path).read_text(), issuer, signature))
-    again = drift_mod.load_waivers_file(path)
-    drift_mod.check_signed("waivers", again.body(), again.issuer, again.signature, keys, path, True)  # it reads back
+    again = drift_mod.load_waivers_file(path, model)
+    drift_mod.check_signed(kind, again.body(), again.issuer, again.signature, keys, path, True)  # it reads back
     print(f"Signed {path} as {issuer.name} (key {issuer.key_id}): {len(wfile.waivers)} waiver"
           f"{'s' if len(wfile.waivers) != 1 else ''}.")
     return 0

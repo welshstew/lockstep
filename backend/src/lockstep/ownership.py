@@ -8,11 +8,9 @@ no values, so it can live in a ConfigMap. The server reads either (`managed_stat
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -77,18 +75,40 @@ def from_state(doc: dict) -> ManagedList:
 
 def load(path: str) -> ManagedList:
     """A list made by `lockstep config managed`, or state JSON. Raises tofu.TofuError."""
-    try:
-        with open(path, "rb") as f:
-            head = f.read(4096)
-    except OSError as e:
-        raise tofu.TofuError(f"can't read {path}: {e.strerror or e}") from e
-    if FORMAT.encode() in head:
+    doc = tofu.read_json(path)  # once: it may be a pipe
+    if doc.get("format") == FORMAT:
         try:
-            return ManagedList.model_validate(json.loads(Path(path).read_text()))
-        except (OSError, ValueError, ValidationError) as e:
+            return ManagedList.model_validate(doc)
+        except ValidationError as e:
             raise tofu.TofuError(f"{path} isn't a list `lockstep config managed` made") from e
-    _, doc = tofu.load(path)
     return from_state(doc)
+
+
+# --------------------------------------------------------------------------- state without its secrets
+
+
+def _kept(type_: str, raw: dict) -> dict | None:
+    """A resource's names and compared settings: never anything else it holds. None: of no interest."""
+    if type_ in _ENGINE_ROLES:
+        mount, _, name = _ENGINE_ROLES[type_]
+        fields = {mount, name}
+    elif type_ == "vault_generic_endpoint":
+        fields = {"path"}
+    else:
+        fields = set(tofu.TYPES[type_].fields) if type_ in tofu.TYPES else set()
+        out = configdrift.kept(type_, raw)
+        if not fields and out is None:
+            return None
+        return {k: raw[k] for k in fields if k in raw} | (out or {}) | {k: raw[k] for k in ("namespace",) if raw.get(k)}
+    return {k: raw[k] for k in (*fields, "namespace") if raw.get(k)}
+
+
+def stripped(doc: dict) -> dict:
+    """A state with only what Lockstep reads from one, in the same shape. It holds no secrets."""
+    provider = f"registry.{'terraform.io' if tofu.state_tool(doc) == 'terraform' else 'opentofu.org'}{tofu.PROVIDER_SUFFIX}"
+    resources = [{"address": address, "mode": "managed", "type": type_, "provider_name": provider, "values": values}
+                 for address, type_, raw in tofu.state_resources(doc) if (values := _kept(type_, raw)) is not None]
+    return {"format_version": "1.0", "values": {"root_module": {"resources": resources}}}
 
 
 # --------------------------------------------------------------------------- files that change

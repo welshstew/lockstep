@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 read -ra compose <<< "${COMPOSE:-podman compose}"
 run() { "${compose[@]}" --profile codify run --rm -T --no-deps "$@"; }
-zip=$(mktemp); out=$(mktemp); state=$(mktemp); trap 'rm -f "$zip" "$out" "$state"; "${compose[@]}" --profile codify rm -sf vault-codify >/dev/null 2>&1 || true' EXIT
+zip=$(mktemp); out=$(mktemp); state=$(mktemp); stripped=$(mktemp); trap 'rm -f "$zip" "$out" "$state" "$stripped"; "${compose[@]}" --profile codify rm -sf vault-codify >/dev/null 2>&1 || true' EXIT
 
 check() { # address, token, plan|apply
   echo "== $1"
@@ -26,4 +26,11 @@ grep '^{"format_version"' "$out" > "$state"  # in CI, compose prints its build l
 echo "== drift"  # the connection with a password in its URL is the one thing codify leaves unmanaged
 run -e LOCKSTEP_VAULT_TOKEN=root-codify --entrypoint python app -m lockstep.cli config compare --vault-addr http://vault-codify:8200 \
   --tofu-state /dev/stdin --ignore database/config/inline < "$state"
+echo "== drift, from the state without its secrets"
+run --entrypoint python app -m lockstep.cli config strip-state --tofu-state /dev/stdin < "$state" | sed -n '/^{$/,$p' > "$stripped"
+for cmd in "config compare --ignore database/config/inline" "policy diff --files-only"; do
+  # shellcheck disable=SC2086  # the command's words
+  run -e LOCKSTEP_VAULT_TOKEN=root-codify --entrypoint python app -m lockstep.cli $cmd --vault-addr http://vault-codify:8200 \
+    --tofu-state /dev/stdin < "$stripped"
+done
 check http://vault-a:8200 root-a plan

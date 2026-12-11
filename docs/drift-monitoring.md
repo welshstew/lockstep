@@ -63,6 +63,99 @@ driftCheck:
 
 Without the chart, run the same command from any scheduler. The image's `lockstep` entrypoint and `--left-auth kubernetes` work in any pod that mounts a service account token.
 
+## Configuration against OpenTofu state
+
+`configDrift` is a second CronJob. It compares one Vault's configuration and policies with what OpenTofu (or Terraform) says they are, so it finds what was changed, deleted or added by hand. It runs [`config compare --tofu-state`](cli.md#against-opentofu-state) and [`policy diff --tofu-state`](cli.md#policies), each in its own container.
+
+```yaml
+configDrift:
+  enabled: true
+  schedule: "37 * * * *"                 # hourly
+  vault:
+    addr: https://vault.prod.example.com
+    name: prod                           # the label in metrics and reports
+    role: lockstep-config-drift          # Vault kubernetes auth role for the job's service account
+  state: {configMap: vault-state, files: [prod.json]}
+  ignore: [pki-dev]
+  waivers:
+    - {path: kv-legacy, status: unmanaged, owner: team-billing, reason: goes away in Q1, expires: "2027-03-31"}
+    - {path: "policy:legacy-*", owner: team-billing, reason: goes away in Q1, expires: "2027-03-31"}
+  pushgateway:
+    url: http://pushgateway.monitoring:9091
+```
+
+- **The state.** State holds secrets in plain text, so give the job a [copy without them](cli.md#a-state-without-its-secrets). Have the pipeline publish it after each apply:
+
+  ```sh
+  tofu show -json > state.json
+  lockstep config strip-state --tofu-state state.json --out prod.json
+  kubectl -n lockstep create configmap vault-state --from-file=prod.json --dry-run=client -o yaml \
+    | kubectl apply --server-side -f -
+  rm state.json
+  ```
+
+  `state.secret` reads a Secret instead, for full state. Several `files` are read as one: what any of them manages isn't *unmanaged*.
+- **Signing in.** The job runs as its own service account, `<release>-config-drift`. Bind a kubernetes auth role to it, with a policy such as:
+
+  ```hcl
+  path "sys/mounts"              { capabilities = ["read"] }
+  path "sys/auth"                { capabilities = ["read"] }
+  path "sys/auth/+/tune"         { capabilities = ["read", "sudo"] }
+  path "auth/+/config"           { capabilities = ["read"] }
+  path "auth/+/role"             { capabilities = ["list"] }
+  path "auth/+/role/*"           { capabilities = ["read"] }
+  path "sys/policies/acl"        { capabilities = ["list"] }
+  path "sys/policies/acl/*"      { capabilities = ["read"] }
+  path "sys/policies/password"   { capabilities = ["list"] }
+  path "sys/policies/password/*" { capabilities = ["read"] }
+  path "sys/quotas/+"            { capabilities = ["list"] }
+  path "sys/quotas/+/*"          { capabilities = ["read"] }
+  path "sys/audit"               { capabilities = ["read", "sudo"] }
+  path "identity/group/name"     { capabilities = ["list"] }
+  path "identity/group/name/*"   { capabilities = ["read"] }
+
+  # Each PKI, database and Transit engine, by its mount path
+  path "pki/roles"               { capabilities = ["list"] }
+  path "pki/roles/*"             { capabilities = ["read"] }
+  path "database/config"         { capabilities = ["list"] }
+  path "database/config/*"       { capabilities = ["read"] }
+  path "database/roles"          { capabilities = ["list"] }
+  path "database/roles/*"        { capabilities = ["read"] }
+  path "transit/keys"            { capabilities = ["list"] }
+  path "transit/keys/*"          { capabilities = ["read"] }
+  ```
+
+  Name each engine's mount as above. Don't write `+/roles/*`: on a KV version 1 mount, that reads secrets. A right that's missing is named in the job's log, and what it hides is an *error*, which fails the check.
+- **Accepted drift.** `waivers` accept a difference until a date, and `baselines` the drift of an earlier run, from a ConfigMap you keep: `baselines: {configMap: drift-baselines, config: config.json, policies: policies.json}`. A policy's waiver has the path `policy:NAME`.
+- **Signed waivers.** Sign the file with `lockstep waivers sign --config`, copy its `issuer` and `signature` into `waiversSignature`, and set `requireSigned: true`.
+- **Less to check.** `checks: [config]` or `[policies]` runs one of them. `managedOnly: true` leaves out what no state manages.
+- **What a run leaves.** The job's log has what differs, values included: they're settings, never secrets. The exit code is 0 for no new drift, 1 for drift or an expired waiver, and 2 when it couldn't compare.
+
+With `--pushgateway`, these gauges have the labels `vault`, `namespace` and `check` (`config` or `policies`):
+
+| Gauge | |
+|---|---|
+| `lockstep_config_drift_objects{status}` | Objects that differ, by `status`: `different`, `missing`, `unmanaged`, `error`. |
+| `lockstep_config_drift_new_objects` | Differences that fail the check: not in the baseline and not waived. |
+| `lockstep_config_waivers_expired` | Waivers that have expired, which fail the check. |
+| `lockstep_config_check_failed` | 1 when the run failed the check (exit code 1). |
+| `lockstep_config_check_success` | 1 when the run compared, 0 when it couldn't. |
+| `lockstep_config_check_last_success_timestamp_seconds` | When a run last compared. Alert on this one: a state file that can't be read pushes nothing. |
+| `lockstep_config_check_duration_seconds` | How long the run took. |
+
+```yaml
+      - alert: VaultConfigDrift
+        expr: lockstep_config_check_failed > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.vault }} has drifted from OpenTofu ({{ $labels.check }})"
+      - alert: VaultConfigDriftCheckStale
+        expr: time() - lockstep_config_check_last_success_timestamp_seconds > 3 * 3600
+        labels: {severity: warning}
+        annotations:
+          summary: "The {{ $labels.check }} check of {{ $labels.vault }} hasn't run for 3 hours"
+```
+
 ## Pushgateway gauges
 
 `--pushgateway URL` (or `LOCKSTEP_PUSHGATEWAY_URL`) pushes these after each run. Their labels are `left`, `right`, `mount` and `prefix`. A mount or prefix that differs between the sides is written `left → right`.

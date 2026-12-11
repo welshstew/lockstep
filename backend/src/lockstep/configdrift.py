@@ -141,6 +141,34 @@ def managed_by(type_: str, address: str, raw: dict) -> list[Managed]:
     return [Managed(spec.kind, spec.path.format(**names), type_, address, values)]
 
 
+def kept(type_: str, raw: dict) -> dict | None:
+    """The names and compared settings of a resource, in the state's shape: what managed_by reads, and
+    nothing else. None when it manages nothing that's compared."""
+    spec = _TYPES.get(type_)
+    if spec is None:
+        if not (_MOUNTS.fullmatch(type_) or _METHODS.fullmatch(type_)):
+            return None
+        out: dict[str, Any] = {k: raw[k] for k in ("path", "backend") if raw.get(k)}
+        if type_ == "vault_database_secrets_mount":
+            out |= {k: [{"name": c["name"]} for c in v if isinstance(c, dict) and c.get("name")]
+                    for k, v in raw.items() if isinstance(v, list)}
+        return out
+    names = set(re.findall(r"\{(\w+)\}", spec.path))
+    out = {}
+    for k, v in raw.items():
+        prefix = "tune." if k == "tune" else "" if k in _BLOCKS else None
+        if prefix is not None and isinstance(v, list) and len(v) == 1 and isinstance(v[0], dict):
+            out[k] = [{x: y for x, y in v[0].items() if f"{prefix}{x}" in spec.fields}]
+        elif type_ == "vault_audit" and k == "options":
+            out[k] = {x: y for x, y in (v or {}).items() if x in codify.AUDIT_OPTIONS}
+        elif k in spec.fields or k in names:
+            out[k] = v
+    for d in (out, *(v[0] for k, v in out.items() if k in _BLOCKS and isinstance(v, list))):
+        if codify.inline_password(str(d.get("connection_url") or "")):
+            d["connection_url"] = HIDDEN
+    return out
+
+
 def read_states(paths: list[str], namespace: str | None) -> tuple[list[Managed], list[str]]:
     """What the states manage in this namespace, and warnings."""
     found: dict[tuple[str, str], Managed] = {}

@@ -29,3 +29,11 @@ driftCheck:                         # suspended: make helm-test starts one run b
   right: {addr: "http://vault-b:8200", mount: app-config, prefix: services, name: vault-b, role: lockstep-helm-drift}
   waivers:
     - {path: "nothing/*", owner: platform, reason: an unused waiver is named in the log, expires: "2099-01-01"}
+configDrift:                        # suspended too
+  enabled: true
+  suspend: true
+  vault: {addr: "http://vault-a:8200", name: vault-a, role: lockstep-helm-config}
+  state: {configMap: vault-state, files: [a.json]}    # made by make helm-test
+  waivers:
+    - {path: nothing, owner: platform, reason: an unused waiver is named in the log, expires: "2099-01-01"}
+    - {path: "policy:nothing", owner: platform, reason: an unused waiver is named in the log, expires: "2099-01-01"}

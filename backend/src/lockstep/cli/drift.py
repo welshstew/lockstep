@@ -238,7 +238,7 @@ def check_matches(b: Baseline, rep: report_mod.Report, path: str) -> None:
 
 @dataclass
 class WaiversFile:
-    waivers: list[Waiver]
+    waivers: list
     issuer: Issuer | None = None
     signature: str | None = None
 
@@ -251,7 +251,8 @@ def load_waivers(path: str) -> list[Waiver]:
     return load_waivers_file(path).waivers
 
 
-def load_waivers_file(path: str) -> WaiversFile:
+def load_waivers_file(path: str, model: type[BaseModel] = Waiver) -> WaiversFile:
+    """The waivers in a file: `model` is a secret's (Waiver) or configuration's (config_report.ConfigWaiver)."""
     p = Path(path)
     if not p.is_file():
         raise CliError(f"No waivers file at {path}.")
@@ -274,7 +275,7 @@ def load_waivers_file(path: str) -> WaiversFile:
     out, problems = [], []
     for i, w in enumerate(raw):
         try:
-            out.append(Waiver.model_validate(w))
+            out.append(model.model_validate(w))
         except ValidationError as e:
             fields = ", ".join(".".join(map(str, err["loc"])) + f": {err['msg']}" for err in e.errors())
             problems.append(f"  waiver {i + 1}: {fields}")

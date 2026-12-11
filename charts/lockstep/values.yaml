@@ -164,6 +164,52 @@ driftCheck:
     limits: {memory: 384Mi}
   egress: []                        # with networkPolicy.enabled: rules to the Pushgateway (Vaults use vaultEgress)
 
+# A CronJob that compares a Vault's configuration and policies with OpenTofu state on a schedule, and
+# fails on drift (docs: drift-monitoring.md#configuration-against-opentofu-state).
+configDrift:
+  enabled: false
+  schedule: "37 * * * *"            # hourly
+  suspend: false
+  checks: [config, policies]        # `lockstep config compare` and `lockstep policy diff`, or one of them
+  vault:
+    addr: ""                        # how the job reaches this Vault, e.g. https://vault.prod.svc:8200
+    namespace: ""
+    name: ""                        # label in metrics and logs (default: the host)
+    role: ""                        # kubernetes auth: the Vault role for the job's service account
+    authMount: kubernetes
+    tokenSecret: {name: "", key: token}   # instead of kubernetes auth: a Secret with a Vault token
+  state:
+    configMap: ""                   # a ConfigMap you keep, with what `lockstep config strip-state` writes
+    secret: ""                      # or a Secret: needed for `tofu show -json` state, which holds secrets
+    files: []                       # its keys to read, e.g. [prod.json]
+  managedOnly: false                # leave out what no state manages
+  ignore: []                        # configuration to leave out, e.g. [pki-dev, auth/jwt/role/ci-*]
+  # Policies to leave out (* patterns): Vault's own. root always is
+  ignorePolicies: [default, default-ceiling]
+  # Accepted drift: a ConfigMap you keep with the .json of an earlier run, and its key for each check
+  baselines: {configMap: "", config: "", policies: ""}
+  waivers: []                       # [{path, field, status, owner, reason, expires}]; an expired one fails the run.
+                                    # A policy's path is policy:NAME
+  waiversSignature:                 # from `lockstep waivers sign --config`: the file's issuer and signature lines
+    issuer: {}                      # {name: …, key_id: …}
+    signature: ""
+  requireSigned: false              # refuse waivers that aren't signed by a key in plans.trustedKeys
+  pushgateway:
+    url: ""                         # e.g. http://pushgateway.monitoring:9091
+    job: lockstep
+  serviceAccount:
+    create: true
+    name: ""                        # default: <release>-config-drift; bind your Vault role to it
+    annotations: {}
+  concurrencyPolicy: Forbid
+  activeDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  resources:                        # of each check
+    requests: {cpu: 20m, memory: 96Mi}
+    limits: {memory: 384Mi}
+  egress: []                        # with networkPolicy.enabled: rules to the Pushgateway (the Vault uses vaultEgress)
+
 # Server log on stderr (the audit log on stdout is separate)
 logging:
   level: info       # debug | info | warning | error; debug adds every call to a Vault

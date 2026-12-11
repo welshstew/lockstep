@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 1.3.0
-appVersion: "1.3.0"
+version: 1.4.0
+appVersion: "1.4.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,20 +17,20 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:1.3.0
+      image: ghcr.io/welshstew/lockstep:1.4.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
     - kind: added
-      description: "Objects OpenTofu manages: managedBy patterns, or managedState lists from OpenTofu state, mark or block writes that the next apply would revert"
+      description: "configDrift: a CronJob that compares a Vault's configuration and policies with OpenTofu state, and fails on drift"
     - kind: added
-      description: "Download a Vault's configuration as OpenTofu or Terraform, with import blocks: the first plan imports everything and changes nothing"
+      description: "CLI: lockstep config strip-state copies an OpenTofu state without its secrets, for scheduled checks"
     - kind: added
-      description: "CLI: lockstep config compare --tofu-state finds configuration drift from OpenTofu state, with SARIF, JUnit and Markdown reports and a baseline"
+      description: "CLI: waivers that expire for config compare --tofu-state and policy diff"
     - kind: added
-      description: "Review an OpenTofu plan's access changes in the web UI"
-    - kind: added
-      description: "Undo plans after importing a Vault export"
+      description: "CLI: SARIF, JUnit and Markdown reports and a baseline for policy diff"
+    - kind: fixed
+      description: "CLI: lockstep config managed reads state from a pipe"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

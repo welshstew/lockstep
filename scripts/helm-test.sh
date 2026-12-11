@@ -57,6 +57,35 @@ grep -q "Waiver for nothing/\* matches nothing now" <<<"$logs" || { echo "waiver
 echo "drift check ran (exit $code)"
 k -n "$NS" delete job drift-now >/dev/null
 
+log "Configuration drift: one run of its CronJob, signed in as $NS/lockstep-config-drift"
+"$ENGINE" exec -i "$K3S" sh -c "cat > /tmp/a.json" <<'STATE'
+{"format_version": "1.0", "values": {"root_module": {"resources": [
+  {"address": "vault_mount.app", "mode": "managed", "type": "vault_mount", "provider_name": "registry.opentofu.org/hashicorp/vault",
+   "values": {"path": "app-config", "type": "kv"}},
+  {"address": "vault_policy.gone", "mode": "managed", "type": "vault_policy", "provider_name": "registry.opentofu.org/hashicorp/vault",
+   "values": {"name": "never-there", "policy": "path \"x\" { capabilities = [\"read\"] }"}}]}}}
+STATE
+k -n "$NS" delete configmap vault-state --ignore-not-found >/dev/null
+k -n "$NS" create configmap vault-state --from-file=a.json=/tmp/a.json >/dev/null
+k -n "$NS" delete job config-now --ignore-not-found >/dev/null
+k -n "$NS" create job config-now --from=cronjob/lockstep-config-drift >/dev/null
+for c in config policies; do
+  code=
+  for _ in $(seq 1 60); do
+    code=$(k -n "$NS" get pods -l job-name=config-now \
+      -o jsonpath="{.items[0].status.containerStatuses[?(@.name==\"$c\")].state.terminated.exitCode}" 2>/dev/null || true)
+    [[ -n $code ]] && break; sleep 2
+  done
+  logs=$(k -n "$NS" logs job/config-now -c "$c")
+  echo "$logs" | tail -8
+  # the demo Vault has plenty the state doesn't: 1 (drift). 2 would mean it couldn't sign in or compare.
+  [[ $code == 1 ]] || { echo "config drift ($c) exited ${code:-?}"; exit 1; }
+  grep -q "matches nothing now" <<<"$logs" || { echo "waivers weren't read"; exit 1; }
+  grep -q "Missing right" <<<"$logs" && { echo "the documented policy isn't enough"; exit 1; }
+  echo "$c check ran (exit $code)"
+done
+k -n "$NS" delete job config-now >/dev/null
+
 log "/metrics"
 "$ENGINE" exec "$K3S" sh -c "kubectl -n $NS run metrics-probe --image=localhost/lockstep:0.6.0 --image-pull-policy=Never \
   --restart=Never --rm -i --quiet --command -- python -c \"import urllib.request; t=urllib.request.urlopen('http://lockstep/metrics').read().decode(); assert 'lockstep_http_requests_total' in t, t[:300]; print('metrics served')\""

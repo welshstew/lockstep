@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
 
+from .. import configdrift
 from ..api.connections import client_for
 from ..api.policies import (
     ExplainError,
@@ -34,6 +36,7 @@ from ..api.policies import (
 from ..policy.bundle import BundlePolicy, TerraformOptions, build_bundle
 from ..policy.compare import PolicyProfile
 from ..vault import VaultError
+from . import config_check, config_report
 from .connect import (
     SIDES,
     CliError,
@@ -111,6 +114,7 @@ def add_parsers(sub) -> None:
                    help="rewrite the files' paths before comparing; repeatable")
     d.add_argument("--show-equal", action="store_true", help="list equal policies too")
     d.add_argument("--json", action="store_true", help="print the full result as JSON")
+    config_check.add_args(d.add_argument_group("as a check"))
     add_side_args(d, "vault", locations=False)
     add_tls_args(d)
 
@@ -342,7 +346,7 @@ async def run_compare_cli(args) -> int:
     return _report_pairs(out, args)
 
 
-def _report_pairs(out: dict, args, label: dict[str, str] | None = None) -> int:
+def _report_pairs(out: dict, args, label: dict[str, str] | None = None, notes: dict[str, str] | None = None) -> int:
     if args.json:
         print(json.dumps({**out, "left": out["left"].model_dump(), "right": out["right"].model_dump(),
                           "pairs": [p.model_dump() for p in out["pairs"]]}, indent=2, ensure_ascii=False))
@@ -355,7 +359,7 @@ def _report_pairs(out: dict, args, label: dict[str, str] | None = None) -> int:
                 continue
             name = p.left if p.left == p.right or not p.right else p.right if not p.left else f"{p.left} ⇄ {p.right}"
             extra = " (formatting differs)" if p.formatting else ""
-            print(f"{label[p.status]:<{width}} {name}{extra}" + (f"  [{p.note}]" if p.note else ""))
+            print(f"{label[p.status]:<{width}} {name}{extra}" + (f"  [{p.note}]" if p.note else "") + (notes or {}).get(p.right or p.left or "", ""))
             for r in p.rules:
                 if r["change"] == "same":
                     continue
@@ -445,17 +449,23 @@ async def run_diff_cli(args) -> int:
         ftexts, ferrors, warnings = read_policy_states(args.tofu_state, t.namespace)
     else:
         ftexts, ferrors, warnings = read_policy_dir(args.dir)
-    conn = await connect(t, settings, default_name(t.addr))
+    run_ = config_check.start(args, settings, host=default_name(t.addr), namespace=t.namespace, policies=True)
     missing: list[str] = []
-    try:
-        async with client_for(conn, settings) as v:
-            vault = await read_all(v, "right", missing)
-    except VaultError as e:
-        raise CliError(f"Vault: {e}") from e
-    finally:
-        await revoke(conn, settings)
-    if vault[2].error:
-        raise CliError(f"Vault: {vault[2].error}")
+
+    async def read():
+        conn = await connect(t, settings, run_.name)
+        try:
+            async with client_for(conn, settings) as v:
+                found = await read_all(v, "right", missing)
+        except VaultError as e:
+            raise CliError(f"Vault: {e}") from e
+        finally:
+            await revoke(conn, settings)
+        if found[2].error:
+            raise CliError(f"Vault: {found[2].error}")
+        return found
+
+    vault = await run_.compare(read)
     out = compare_sets((ftexts, ferrors, SidePolicies(count=len(ftexts))), vault, profile, missing)
     if args.files_only:
         out["pairs"] = [p for p in out["pairs"] if p.status != "right_only"]
@@ -465,8 +475,33 @@ async def run_diff_cli(args) -> int:
               "right_only": "unmanaged", "error": "error"} if args.tofu_state else
              {"equal": "equal", "different": "different", "left_only": "only in files",
               "right_only": "only in Vault", "error": "error"})
-    rc = _report_pairs(out, args, label)
-    return rc
+    check = config_report.Check(drift_result(out), run_.baseline, run_.waivers,
+                                subject=config_report.POLICIES if args.tofu_state else config_report.POLICY_FILES)
+    notes = {o["path"].removeprefix("policy:"): f"  (waived until {w.expires}: {w.reason})" for o in check.waived if (w := check.waiver(o))}
+    notes |= {o["path"].removeprefix("policy:"): "  (in the baseline)" for o in check.accepted}
+    _report_pairs(out, args, label, notes)
+    for line in (*run_.notes, *check.summary_lines()):
+        print(line, file=sys.stderr if args.json else sys.stdout)
+    return run_.finish(check)
+
+
+def drift_result(out: dict) -> configdrift.Result:
+    """`policy diff`'s pairs as the drift reports have them: a policy is an object, a path in it a field."""
+    status = {"left_only": "missing", "right_only": "unmanaged"}
+
+    def caps(r: dict, side: str) -> str | None:
+        if r[side] is None:
+            return None
+        return ", ".join(r[side]) + (f" {json.dumps(r[f'{side}_extra'], sort_keys=True, default=str)}" if r[f"{side}_extra"] else "")
+
+    objects = []
+    for p in out["pairs"]:
+        o = {"kind": "policies", "path": f"policy:{p.right or p.left}", "status": status.get(p.status, p.status)}
+        fields = [{"field": f'path "{r["path"]}"', "state": caps(r, "left"), "vault": caps(r, "right")}
+                  for r in p.rules if r["change"] != "same"]
+        objects.append(o | ({"reason": p.note} if p.status == "error" and p.note else {}) | ({"fields": fields} if fields else {}))
+    return configdrift.Result(objects=sorted(objects, key=lambda o: o["path"]), missing=list(out["missing"]),
+                              warnings=list(out.get("warnings", [])))
 
 
 # --------------------------------------------------------------------------- review (OpenTofu plans)

@@ -67,3 +67,37 @@ spec:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}
+{{- if and .Values.networkPolicy.enabled .Values.configDrift.enabled }}
+---
+# The configuration drift check takes no traffic; it reaches DNS, the Vault and (configDrift.egress) the Pushgateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "lockstep.configDriftName" . }}
+  labels:
+    {{- include "lockstep.labels" . | nindent 4 }}
+    app.kubernetes.io/component: config-drift
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lockstep.configDriftSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- if .Values.networkPolicy.allowDns }}
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- end }}
+    {{- with .Values.networkPolicy.vaultEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.configDrift.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

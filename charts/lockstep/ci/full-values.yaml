@@ -82,6 +82,24 @@ driftCheck:
   egress:
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
       ports: [{port: 9091, protocol: TCP}]
+configDrift:
+  enabled: true
+  schedule: "37 6 * * *"
+  vault: {addr: https://vault.prod.example.com, namespace: team-a, name: prod, role: lockstep-config-drift}
+  state: {configMap: vault-state, files: [prod.json, shared.json]}
+  managedOnly: true
+  ignore: [pki-dev, "auth/jwt/role/ci-*"]
+  waivers:
+    - {path: kv-legacy, status: unmanaged, owner: team-billing, reason: goes away in Q1, expires: "2027-03-31"}
+    - {path: "policy:legacy-*", owner: team-billing, reason: goes away in Q1, expires: "2027-03-31"}
+  waiversSignature:
+    issuer: {name: release-lockstep, key_id: 0123456789abcdef}
+    signature: "ed25519:AAAA"
+  requireSigned: true
+  pushgateway: {url: "http://pushgateway.monitoring:9091"}
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+      ports: [{port: 9091, protocol: TCP}]
 exportMode: encrypted
 managedBy:
   opentofu: ["policy:payments-*", "auth/kubernetes/role/*"]

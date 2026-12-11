@@ -5,6 +5,20 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-11
+
+Drift from OpenTofu state can now be checked on a schedule: the Helm chart runs the check, differences you've accepted expire, and policies get the same reports as the rest of the configuration.
+
+**Upgrading from 1.3:** if `LOCKSTEP_PUSHGATEWAY_URL` is set, `config compare --tofu-state` and `policy diff` now push gauges to it too.
+
+### Added
+- **Scheduled configuration drift checks:** the chart's `configDrift` CronJob compares a Vault's configuration and policies with OpenTofu state, and fails on drift. `lockstep config strip-state` makes a copy of the state without its secrets for it to read. `config compare --tofu-state` and `policy diff` push gauges with `--pushgateway`. See [drift monitoring](docs/drift-monitoring.md#configuration-against-opentofu-state).
+- **Waivers for configuration drift:** `--waivers` on `config compare --tofu-state` and `policy diff` accepts a difference until a date, with an owner and a reason; an expired one fails the run. `lockstep waivers sign --config` signs them.
+- **Reports from `policy diff`:** SARIF, JUnit, Markdown and JSON with `-o`, and `--baseline`, for OpenTofu state and policy files.
+
+### Fixed
+- `lockstep config managed --tofu-state /dev/stdin` reads state from a pipe, as its documentation says.
+
 ## [1.3.0] - 2026-12-10
 
 Lockstep now works alongside OpenTofu and Terraform. It can write an existing Vault's configuration as OpenTofu code that adopts it without changing anything, find what's drifted from OpenTofu state (including what no state manages), and know which objects OpenTofu owns, so it warns before writing what the next apply would revert, or refuses to. Reviewing an OpenTofu plan's access changes is now in the web UI too.

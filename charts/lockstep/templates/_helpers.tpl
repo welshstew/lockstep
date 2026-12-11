@@ -140,6 +140,28 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with .Values.configDrift }}
+{{- if .enabled }}
+{{- if not .vault.addr }}
+{{- fail "configDrift.vault needs addr" }}
+{{- end }}
+{{- if and (not .vault.role) (not .vault.tokenSecret.name) }}
+{{- fail "configDrift.vault: set role (kubernetes auth) or tokenSecret.name" }}
+{{- end }}
+{{- if not .state.files }}
+{{- fail "configDrift.state.files: name the state files to compare with" }}
+{{- end }}
+{{- if eq (empty .state.configMap) (empty .state.secret) }}
+{{- fail "configDrift.state: set configMap or secret (one of them)" }}
+{{- end }}
+{{- if and (or .baselines.config .baselines.policies) (not .baselines.configMap) }}
+{{- fail "configDrift.baselines: set configMap, which holds the baselines" }}
+{{- end }}
+{{- if and .requireSigned (or (not .waivers) .baselines.config .baselines.policies) }}
+{{- fail "configDrift.requireSigned checks the waivers: set waivers, and no baselines (they can't be signed)" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- define "lockstep.driftName" -}}
@@ -158,4 +180,22 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/name: {{ include "lockstep.name" . }}-drift-check
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: drift-check
+{{- end }}
+
+{{- define "lockstep.configDriftName" -}}
+{{- printf "%s-config-drift" (include "lockstep.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "lockstep.configDriftServiceAccountName" -}}
+{{- if .Values.configDrift.serviceAccount.create }}
+{{- default (include "lockstep.configDriftName" .) .Values.configDrift.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.configDrift.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{- define "lockstep.configDriftSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "lockstep.name" . }}-config-drift
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: config-drift
 {{- end }}

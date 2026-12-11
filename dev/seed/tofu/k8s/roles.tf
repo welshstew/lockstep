@@ -10,7 +10,15 @@ locals {
     lockstep-helm = { sa = "lockstep", namespace = "lockstep-helm", policy = "lockstep-readonly" }
     # the chart's drift-check CronJob, as its own service account
     lockstep-helm-drift = { sa = "lockstep-drift-check", namespace = "lockstep-helm", policy = "lockstep-readonly" }
+    # and its config-drift CronJob
+    lockstep-helm-config = { sa = "lockstep-config-drift", namespace = "lockstep-helm", policy = vault_policy.config_drift.name }
   }
+}
+
+# What a configuration drift check needs (docs/drift-monitoring.md): names and settings, no secrets
+resource "vault_policy" "config_drift" {
+  name   = "lockstep-config-drift"
+  policy = file("${path.module}/config-drift.hcl")
 }
 
 resource "vault_kubernetes_auth_backend_role" "this" {

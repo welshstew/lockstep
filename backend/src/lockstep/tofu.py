@@ -150,6 +150,11 @@ def _provider_keys(doc: dict) -> dict[str, str]:
 
 def load(path: str) -> tuple[Literal["plan", "state"], dict]:
     """Read a `tofu show -json` file and say whether it's a plan or state."""
+    doc = read_json(path)
+    return _kind(doc, path), doc
+
+
+def read_json(path: str) -> dict:
     p = Path(path).expanduser()
     try:
         if p.stat().st_size > MAX_BYTES:
@@ -167,7 +172,7 @@ def load(path: str) -> tuple[Literal["plan", "state"], dict]:
         raise TofuError(f"{path} isn't JSON ({e.msg}, line {e.lineno})") from e
     if not isinstance(doc, dict):
         raise TofuError(f"{path} isn't `tofu show -json` output (expected a JSON object)")
-    return _kind(doc, path), doc
+    return doc
 
 
 def _kind(doc: dict, where: str = "the file") -> Literal["plan", "state"]:

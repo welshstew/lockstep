@@ -50,7 +50,7 @@ jobs:
       pull-requests: write     # the PR comment
     steps:
       - uses: actions/checkout@v4
-      - uses: welshstew/lockstep@v1.3.0
+      - uses: welshstew/lockstep@v1.4.0
         with:
           left-addr: https://vault-prod.example.com
           left-name: prod
@@ -110,7 +110,7 @@ jobs:
     permissions: {id-token: write, contents: read}
     steps:
       - name: Install the Lockstep CLI
-        run: pipx install "git+https://github.com/welshstew/lockstep@v1.3.0#subdirectory=backend"
+        run: pipx install "git+https://github.com/welshstew/lockstep@v1.4.0#subdirectory=backend"
 
       - name: Get an ID token for Vault (JWT auth)
         run: |

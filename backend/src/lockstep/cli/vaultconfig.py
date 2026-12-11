@@ -18,7 +18,7 @@ from ..api.connections import client_for
 from ..api.vaultconfig import run_compare
 from ..policy.compare import ConfigProfile
 from ..vault import VaultError
-from . import config_report
+from . import config_check, config_report
 from .config_report import _one_line
 from .connect import CliError, SIDES, add_side_args, add_tls_args, cli_settings, connect_both, default_name, revoke
 
@@ -71,12 +71,7 @@ def add_parsers(sub) -> None:
     d.add_argument("--managed-only", action="store_true", help="leave out what no state manages")
     d.add_argument("--ignore", action="append", default=[], metavar="PATH",
                    help="leave out this path and everything under it (* patterns): pki-dev, auth/jwt/role/ci-*; repeatable")
-    d.add_argument("--baseline", metavar="FILE",
-                   help="accept the drift in this file, the .json of an earlier run: only drift it doesn't have "
-                        "fails. Something that couldn't be read always fails")
-    d.add_argument("-o", "--output", action="append", default=[], metavar="FILE",
-                   help="also write the result here, in the format its name gives (.json, .md, .sarif, .xml for "
-                        "JUnit; anything else is text); repeatable")
+    config_check.add_args(d)
     for which in (*SIDES, "vault"):
         add_side_args(c, which, locations=False)
     add_tls_args(c)
@@ -104,6 +99,16 @@ def add_parsers(sub) -> None:
     m.add_argument("--tofu-state", action="append", required=True, metavar="FILE",
                    help="the output of `tofu show -json` (state, not a plan); repeatable")
     m.add_argument("--out", default="-", metavar="FILE", help="write the list here, replacing it (default: standard output)")
+
+    x = psub.add_parser("strip-state", help="an OpenTofu state without its secrets, for drift checks to read",
+                        description="Reduce `tofu show -json` state to what Lockstep compares: the configuration, "
+                                    "auth role and policy resources of the Vault provider, with only their names and "
+                                    "compared settings. Secrets are left out, so it can be kept where a state can't, such as "
+                                    "a ConfigMap for a scheduled check. `config compare`, `policy diff` and `config managed` "
+                                    "read it like the state. No Vault connection needed. Exit codes: 0 written, 2 error.")
+    x.add_argument("--tofu-state", action="append", required=True, metavar="FILE",
+                   help="the output of `tofu show -json` (state, not a plan); repeatable")
+    x.add_argument("--out", default="-", metavar="FILE", help="write it here, replacing it (default: standard output)")
 
 
 async def run_codify(args) -> int:
@@ -162,30 +167,54 @@ async def run_state(args) -> int:
         managed, warnings = configdrift.read_states(args.tofu_state, t.namespace)
     except configdrift.DriftError as e:
         raise CliError(str(e)) from e
-    baseline = config_report.load_baseline(args.baseline) if args.baseline else None
     settings = cli_settings(args)
-    conn = await connect(t, settings, default_name(t.addr))
-    try:
-        async with client_for(conn, settings) as v:
-            source = await codify.read(v, set(configdrift.KINDS))
-    except VaultError as e:
-        raise CliError(f"Vault: {e}") from e
-    except codify.CodifyError as e:
-        raise CliError(str(e).replace("codifying needs", "comparing needs")) from e
-    finally:
-        await revoke(conn, settings)
+    run_ = config_check.start(args, settings, host=default_name(t.addr), namespace=t.namespace, policies=False)
+
+    async def read() -> codify.Source:
+        conn = await connect(t, settings, run_.name)
+        try:
+            async with client_for(conn, settings) as v:
+                return await codify.read(v, set(configdrift.KINDS))
+        except VaultError as e:
+            raise CliError(f"Vault: {e}") from e
+        except codify.CodifyError as e:
+            raise CliError(str(e).replace("codifying needs", "comparing needs")) from e
+        finally:
+            await revoke(conn, settings)
+
+    source = await run_.compare(read)
     out = configdrift.compare(managed, source, ignore=args.ignore, managed_only=args.managed_only)
     out.warnings += warnings
-    check = config_report.Check(out, baseline)
-    where = conn.name + (f" {t.namespace.strip('/')}" if t.namespace else "")
-    print(config_report.render(check, "json" if args.json else "text", where, show_equal=args.show_equal), end="")
-    for path in args.output:
+    check = config_report.Check(out, run_.baseline, run_.waivers)
+    print(config_report.render(check, "json" if args.json else "text", run_.where, show_equal=args.show_equal), end="")
+    for note in run_.notes:
+        print(note, file=sys.stderr)
+    return run_.finish(check)
+
+
+def run_strip_state(args) -> int:
+    from .. import ownership, tofu
+    docs = []
+    for path in args.tofu_state:
         try:
-            Path(path).expanduser().write_text(config_report.render(check, config_report.format_for_path(path), where,
-                                                                    show_equal=args.show_equal))
-        except OSError as e:
-            raise CliError(f"can't write {path}: {e.strerror or e}") from e
-    return 1 if check.failed else 0
+            docs.append(ownership.stripped(tofu.load(path)[1]))
+        except tofu.TofuError as e:
+            raise CliError(str(e) if path in str(e) else f"{path}: {e}") from e
+    resources = [r for d in docs for r in d["values"]["root_module"]["resources"]]
+    docs[0]["values"]["root_module"]["resources"] = resources
+    _write(args.out, json.dumps(docs[0], indent=1, ensure_ascii=False) + "\n")
+    print(f"{len(resources)} resource{'' if len(resources) == 1 else 's'}.", file=sys.stderr)
+    return 0
+
+
+def _write(path: str, text: str) -> None:
+    if path == "-":
+        sys.stdout.write(text)
+        return
+    try:
+        Path(path).expanduser().write_text(text)
+    except OSError as e:
+        raise CliError(f"can't write {path}: {e.strerror or e}") from e
 
 
 def run_managed(args) -> int:
@@ -201,13 +230,7 @@ def run_managed(args) -> int:
     out = ownership.ManagedList(tool=next((x.tool for x in lists if x.objects), "opentofu"),
                                 objects=sorted((o for x in lists for o in x.objects), key=lambda o: (o.namespace or "", o.key)))
     text = out.model_dump_json(indent=1, exclude_none=True) + "\n"
-    if args.out == "-":
-        sys.stdout.write(text)
-    else:
-        try:
-            Path(args.out).expanduser().write_text(text)
-        except OSError as e:
-            raise CliError(f"can't write {args.out}: {e.strerror or e}") from e
+    _write(args.out, text)
     print(f"{len(out.objects)} object{'' if len(out.objects) == 1 else 's'}.", file=sys.stderr)
     return 0
 
@@ -215,6 +238,8 @@ def run_managed(args) -> int:
 async def run(args) -> int:
     if args.config_command == "managed":
         return run_managed(args)
+    if args.config_command == "strip-state":
+        return run_strip_state(args)
     if args.config_command == "compare":
         if args.tofu_state:
             if args.profile:
@@ -222,8 +247,9 @@ async def run(args) -> int:
             if args.include_system:
                 raise CliError("--include-system doesn't go with --tofu-state")
             return await run_state(args)
-        if args.managed_only or args.ignore or args.baseline or args.output:
-            raise CliError("--managed-only, --ignore, --baseline and --output go with --tofu-state")
+        if args.managed_only or args.ignore or any(getattr(args, o) for o in config_check.OPTIONS):
+            raise CliError("--managed-only, --ignore, --baseline, --waivers, --require-signed, --name, --output and "
+                           "--pushgateway go with --tofu-state")
     if args.config_command == "codify":
         return await run_codify(args)
     from .connect import resolve_targets

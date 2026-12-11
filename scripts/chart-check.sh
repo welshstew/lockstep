@@ -58,6 +58,16 @@ expect_fail "not both" -f "$CHART/ci/full-values.yaml" --set driftCheck.baseline
 expect_fail "requireSigned checks the baseline and waivers" -f "$CHART/ci/full-values.yaml" \
   --set driftCheck.baselineConfigMap.name= --set driftCheck.waivers=null
 
+cd=(-f "$CHART/ci/full-values.yaml")
+expect_fail "configDrift.vault needs addr" -f "$CHART/ci/minimal-values.yaml" --set configDrift.enabled=true
+expect_fail "configDrift.vault: set role" "${cd[@]}" --set configDrift.vault.role=
+expect_fail "configDrift.state.files" "${cd[@]}" --set configDrift.state.files=null
+expect_fail "configDrift.state: set configMap or secret" "${cd[@]}" --set configDrift.state.secret=x
+expect_fail "configDrift.state: set configMap or secret" "${cd[@]}" --set configDrift.state.configMap=
+expect_fail "configDrift.baselines: set configMap" "${cd[@]}" --set configDrift.baselines.config=x --set configDrift.requireSigned=false
+expect_fail "configDrift.requireSigned checks the waivers" "${cd[@]}" --set configDrift.baselines.configMap=x --set configDrift.baselines.config=x
+expect_fail "additional properties" "${cd[@]}" --set 'configDrift.waivers[0].key=x'
+
 expect_fail "is used twice" -f "$CHART/ci/minimal-values.yaml" --set 'profiles[0].name=p' --set 'profiles[1].name=p'
 expect_fail "additional properties" -f "$CHART/ci/minimal-values.yaml" --set 'profiles[0].name=p' --set 'profiles[0].rules.ignore_paths[0]=x'
 expect_fail "missing property 'right'" -f "$CHART/ci/minimal-values.yaml" --set 'profiles[0].name=p' --set 'profiles[0].rules.mappings[0].left=a/*'
@@ -79,5 +89,14 @@ args=$(helm template t "$CHART" -f "$CHART/ci/full-values.yaml" --show-only temp
   | python3 -c 'import sys,json; print(" ".join(["lockstep"] + [json.loads(a) if a.startswith(chr(34)) else a for a in sys.stdin.read().splitlines()]))')
 want="lockstep compare --left-addr=https://vault.prod.example.com --left-mount=app-config --left-prefix=services --left-name=prod --left-auth=kubernetes --left-auth-mount=kubernetes --left-role=lockstep-drift --right-addr=https://vault.staging.example.com --right-mount=app-config --right-prefix=services --right-namespace=team-a --right-name=staging: team a --profile=Prod vs staging --baseline=/etc/lockstep/drift/drift.json --waivers=/etc/lockstep/drift/waivers.yaml --require-signed --pushgateway=http://pushgateway.monitoring:9091 --pushgateway-job=lockstep --custom-metadata"
 if [[ $args == "$want" ]]; then echo "ok drift check arguments"; else echo "!! drift check runs: $args"; fail=1; fi
+
+# and the configuration drift check runs one command per check
+args=$(helm template t "$CHART" -f "$CHART/ci/full-values.yaml" --show-only templates/config-drift.yaml \
+  | sed -n '/command: \["lockstep"\]/,/env:/p' | sed -n 's/^ *- //p' \
+  | python3 -c 'import sys,json; print(" ".join(json.loads(a) if a.startswith(chr(34)) else a for a in sys.stdin.read().splitlines()))')
+common="--tofu-state=/etc/lockstep/state/prod.json --tofu-state=/etc/lockstep/state/shared.json --vault-addr=https://vault.prod.example.com --vault-namespace=team-a --name=prod --vault-auth=kubernetes --vault-auth-mount=kubernetes --vault-role=lockstep-config-drift"
+after="--waivers=/etc/lockstep/waivers/waivers.yaml --require-signed --pushgateway=http://pushgateway.monitoring:9091 --pushgateway-job=lockstep"
+want="config compare $common --managed-only --ignore=pki-dev --ignore=auth/jwt/role/ci-* $after policy diff $common --files-only --ignore=default --ignore=default-ceiling $after"
+if [[ $args == "$want" ]]; then echo "ok configuration drift check arguments"; else echo "!! configuration drift check runs: $args"; fail=1; fi
 
 [[ $fail == 0 ]] && echo "CHART CHECK: PASS" || { echo "CHART CHECK: FAIL"; exit 1; }

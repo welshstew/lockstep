@@ -278,6 +278,33 @@
         }
       }
     },
+    "configDrift": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "schedule": {"type": "string", "minLength": 1},
+        "suspend": {"type": "boolean"},
+        "checks": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["config", "policies"]}},
+        "vault": {"type": "object", "additionalProperties": false, "properties": {"addr": {"type": "string", "pattern": "^(https?://.+)?$"}, "namespace": {"type": "string"}, "name": {"type": "string"}, "role": {"type": "string"}, "authMount": {"type": "string", "minLength": 1}, "tokenSecret": {"$ref": "#/definitions/secretKey"}}},
+        "state": {"type": "object", "additionalProperties": false, "properties": {"configMap": {"type": "string"}, "secret": {"type": "string"}, "files": {"type": "array", "items": {"type": "string", "minLength": 1}}}},
+        "managedOnly": {"type": "boolean"},
+        "ignore": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "ignorePolicies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "baselines": {"type": "object", "additionalProperties": false, "properties": {"configMap": {"type": "string"}, "config": {"type": "string"}, "policies": {"type": "string"}}},
+        "waivers": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "owner", "reason", "expires"], "properties": {"path": {"type": "string", "minLength": 1}, "owner": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}, "expires": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "field": {"type": "string", "minLength": 1}, "status": {"enum": ["different", "missing", "unmanaged"]}}}},
+        "waiversSignature": {"type": "object", "additionalProperties": false, "properties": {"issuer": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}, "key_id": {"type": "string"}}}, "signature": {"type": "string"}}},
+        "requireSigned": {"type": "boolean"},
+        "pushgateway": {"type": "object", "additionalProperties": false, "properties": {"url": {"type": "string", "pattern": "^(https?://.+)?$"}, "job": {"type": "string", "minLength": 1}}},
+        "serviceAccount": {"type": "object", "additionalProperties": false, "properties": {"create": {"type": "boolean"}, "name": {"type": "string"}, "annotations": {"type": "object"}}},
+        "concurrencyPolicy": {"enum": ["Allow", "Forbid", "Replace"]},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 1},
+        "successfulJobsHistoryLimit": {"type": "integer", "minimum": 0},
+        "failedJobsHistoryLimit": {"type": "integer", "minimum": 0},
+        "resources": {"type": "object"},
+        "egress": {"type": "array"}
+      }
+    },
     "driftCheck": {
       "type": "object",
       "additionalProperties": false,

@@ -20,7 +20,7 @@ from cryptography.exceptions import InvalidSignature
 
 from .plansign import PREFIX, Issuer, Keys
 
-Kind = Literal["baseline", "waivers"]
+Kind = Literal["baseline", "waivers", "config-waivers"]  # config-waivers: `config compare` and `policy diff`
 
 
 class SignatureProblem(ValueError):
@@ -46,7 +46,7 @@ def check(kind: Kind, body: dict[str, Any], issuer: Issuer | None, signature: st
     """Check a file's signature. Returns a line for the summary (who signed it, or that it couldn't
     be checked), None for an unsigned file. Raises SignatureProblem when it can't be trusted, and for
     an unsigned file or no trusted keys with `require`."""
-    sign_cmd = f"lockstep {kind} sign {name}"
+    sign_cmd = f"lockstep {'waivers sign --config' if kind == 'config-waivers' else kind + ' sign'} {name}"
     if not signature:
         if require:
             raise SignatureProblem(f"{name} isn't signed, and signed files are required. Once its content is "
