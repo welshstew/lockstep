@@ -322,6 +322,35 @@ def test_explain_someone_else_and_groups(page, sandbox, vault_a):
         vault_a.c.delete(f"identity/group/name/e2e-g-{tag}")
 
 
+def test_auth_mounts_added_after_connecting_show_up(page, sandbox, vault_a, vault_b):
+    tag = sandbox.replace("/", "")[-6:]
+    first, second = f"e2e-k8s1-{tag}", f"e2e-k8s2-{tag}"
+    open_roles(page, both=True)
+    expect(page.get_by_label("Auth mount for roles")).to_contain_text("jwt/")
+    try:
+        for v in (vault_a, vault_b):
+            v.c.post(f"sys/auth/{first}", json={"type": "kubernetes"}).raise_for_status()
+        # Opening a view loads the mounts again: no need to sign out and back in
+        page.get_by_role("tab", name="Compare across Vaults").last.click()
+        expect(page.get_by_label("Left auth mount").locator(f'option[value="{first}"]')).to_have_count(1)
+        page.get_by_role("tab", name="On a mount", exact=True).click()
+        page.get_by_label("Auth mount for roles").select_option(first)
+        expect(page.get_by_text(f"auth/{first}/role/")).to_be_visible()
+
+        # And the reload button, without leaving the view
+        for v in (vault_a, vault_b):
+            v.c.post(f"sys/auth/{second}", json={"type": "kubernetes"}).raise_for_status()
+        page.get_by_role("button", name="Reload auth mounts").click()
+        page.get_by_label("Auth mount for roles").select_option(second)
+        expect(page.get_by_label("Auth mount for roles")).to_have_value(second)
+        page.get_by_role("tab", name="Compare across Vaults").last.click()
+        page.get_by_label("Right auth mount").select_option(second)
+    finally:
+        for v in (vault_a, vault_b):
+            for m in (first, second):
+                v.c.delete(f"sys/auth/{m}")
+
+
 def test_approle_role_and_issue_a_secret_id(page, sandbox, vault_a):
     tag = sandbox.replace("/", "")[-6:]
     mount = f"e2e-approle-{tag}"

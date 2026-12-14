@@ -788,7 +788,7 @@ Not copied: database connections and static roles, GCP rolesets and accounts, LD
 
 Write one with **New profile…**, which keeps it in this browser, or share them from the server with `LOCKSTEP_CONFIG_PROFILES` (chart value `configProfiles`). Paired rows show both paths (`kv-dev/ ⇄ kv-prod/`).
 
-**Download as OpenTofu** turns one Vault's structure into OpenTofu or Terraform (1.11 or newer), to bring a Vault set up by hand under it. Pick the Vault, what to include and what to leave out. The zip holds resources and `import` blocks: the first `tofu plan` imports everything and changes nothing, and the `README.md` in it says how to check that. Nothing is written to Vault, and secrets aren't included. [What it covers](cli.md#a-vaults-configuration-as-opentofu).
+**Download as OpenTofu** turns one Vault's structure into OpenTofu or Terraform (1.11 or newer), to bring a Vault set up by hand under it. Pick the Vault, what to include and what to leave out. The zip holds resources and `import` blocks: the first `tofu plan` imports everything and changes nothing, and the `README.md` in it says how to check that. Nothing is written to Vault, and secrets aren't included. On Vault Enterprise or OpenBao, **Include child namespaces** adds every namespace below the one the side is in, each in its own folder with its own state; leave one out with `sys/namespaces/<path>`. [What it covers](cli.md#a-vaults-configuration-as-opentofu).
 
 It needs `read` on `sys/mounts` and `sys/auth` (and on `auth/<path>/config` for the configuration, and `list`/`read` on the engines' roles and keys). Without them, Lockstep uses the mount list your token can see and says what's missing. In CI: [`lockstep config compare`](cli.md#configuration).
 

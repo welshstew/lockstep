@@ -80,6 +80,11 @@ function Findings({ items }: { items: RoleFinding[] }) {
   );
 }
 
+/** Lists the auth mounts again, for one enabled after signing in. */
+function ReloadMounts({ onClick }: { onClick: () => void }) {
+  return <button type="button" className="btn small" onClick={onClick} aria-label="Reload auth mounts" title="Reload auth mounts">↻</button>;
+}
+
 /** Kubernetes and JWT/OIDC roles: read and explain them, compare them across Vaults, build new ones. */
 export function PolicyRoles({ targets, sides, canApply = false, userWrite = false }: { targets: ScanTarget[]; sides: CompareSides; canApply?: boolean; userWrite?: boolean }) {
   const [view, setView] = useState<View>("mount");
@@ -94,13 +99,21 @@ export function PolicyRoles({ targets, sides, canApply = false, userWrite = fals
   const [grantResult, setGrantResult] = useState<{ policy: string; roles: { mount: string; kind: RoleKind; role: string }[]; unreadable_mounts: string[];
                                                    groups: string[]; groups_missing: string[] } | null>(null);
 
+  const [reloads, setReloads] = useState(0);
+
+  useEffect(() => { setMounts(null); }, [conn?.conn_id]);
+  // Again each time a view opens, or on Reload: auth mounts enabled after signing in show up
   useEffect(() => {
     if (!conn) return;
-    setMounts(null);
-    api.authUserMounts(conn.conn_id).then(setUserMounts).catch(() => setUserMounts([]));
-    api.roleMounts(conn.conn_id).then((m) => { setMounts(m); setMount((cur) => (cur.startsWith("__") || m.some((x) => x.path === cur) ? cur : m[0]?.path ?? "")); })
-      .catch((e) => setError(e.message));
-  }, [conn?.conn_id]); // eslint-disable-line react-hooks/exhaustive-deps
+    let live = true;
+    api.authUserMounts(conn.conn_id).then((m) => live && setUserMounts(m)).catch(() => live && setUserMounts([]));
+    api.roleMounts(conn.conn_id).then((m) => {
+      if (!live) return;
+      setMounts(m);
+      setMount((cur) => (cur.startsWith("__") || m.some((x) => x.path === cur) ? cur : m[0]?.path ?? ""));
+    }).catch((e) => live && setError(e.message));
+    return () => { live = false; };
+  }, [conn?.conn_id, view, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!conns.length) return <div className="notice info">Connect a Vault on a side to see its auth roles.</div>;
 
@@ -123,14 +136,15 @@ export function PolicyRoles({ targets, sides, canApply = false, userWrite = fals
                 <span className={`side-dot ${c.side}`} /> {c.label}</button>)}
             </div>
           )}
-          {view === "mount" && mounts && (
+          {view === "mount" && mounts && (<>
             <label className="field inline"><span>Auth mount</span>
               <select value={mount} onChange={(e) => setMount(e.target.value)} aria-label="Auth mount for roles">
                 {mounts.map((m) => <option key={m.path} value={m.path}>{m.path}/ ({m.type})</option>)}
                 <option value="__groups__">Identity groups</option>
                 {userMounts.map((m) => <option key={m.path} value={`__users__:${m.path}`}>{m.path}/ ({m.type === "ldap" ? "LDAP group mappings" : "userpass users"})</option>)}
               </select></label>
-          )}
+            <ReloadMounts onClick={() => setReloads((n) => n + 1)} />
+          </>)}
           <span className="spacer" />
           <form className="field-row" onSubmit={async (e) => {
             e.preventDefault();
@@ -339,8 +353,22 @@ function CompareRoles({ sides }: { sides: CompareSides }) {
   const [result, setResult] = useState<{ pairs: RolePair[]; summary: Record<string, number> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [onlyDiff, setOnlyDiff] = useState(true);
-  useEffect(() => { if (sides.left) api.roleMounts(sides.left.conn_id).then((m) => { setLm(m); setLeft(m[0]?.path ?? ""); }).catch(() => setLm([])); }, [sides.left?.conn_id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (sides.right) api.roleMounts(sides.right.conn_id).then((m) => { setRm(m); setRight(m.find((x) => x.path === left)?.path ?? m[0]?.path ?? ""); }).catch(() => setRm([])); }, [sides.right?.conn_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [reloads, setReloads] = useState(0);
+  // A choice still there is kept; otherwise the right side follows the left's path, then the first mount
+  const keep = (m: AuthMount[], cur: string, like = "") =>
+    m.some((x) => x.path === cur) ? cur : m.find((x) => x.path === like)?.path ?? m[0]?.path ?? "";
+  useEffect(() => {
+    if (!sides.left) return;
+    let live = true;
+    api.roleMounts(sides.left.conn_id).then((m) => { if (live) { setLm(m); setLeft((cur) => keep(m, cur)); } }).catch(() => live && setLm([]));
+    return () => { live = false; };
+  }, [sides.left?.conn_id, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!sides.right) return;
+    let live = true;
+    api.roleMounts(sides.right.conn_id).then((m) => { if (live) { setRm(m); setRight((cur) => keep(m, cur, left)); } }).catch(() => live && setRm([]));
+    return () => { live = false; };
+  }, [sides.right?.conn_id, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!sides.left || !sides.right) return <div className="notice info">Connect a Vault on both sides to compare their roles.</div>;
 
   async function run() {
@@ -359,6 +387,7 @@ function CompareRoles({ sides }: { sides: CompareSides }) {
         <span>⇄</span>
         <label className="field inline"><span className="scope right">{sides.right.label}</span>
           <select aria-label="Right auth mount" value={right} onChange={(e) => setRight(e.target.value)}>{rm.map((m) => <option key={m.path} value={m.path}>{m.path}/ ({m.type})</option>)}</select></label>
+        <ReloadMounts onClick={() => setReloads((n) => n + 1)} />
         <label className="field inline"><span>Policy profile</span>
           <select aria-label="Role profile" value={profile} onChange={(e) => setProfile(e.target.value)}>
             <option value="">None (pair by name)</option>{profiles.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}

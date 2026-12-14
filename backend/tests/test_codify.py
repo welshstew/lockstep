@@ -9,7 +9,7 @@ import zipfile
 import httpx
 import pytest
 from lockstep import codify
-from lockstep.codify import Source, Text, duration, literal, text
+from lockstep.codify import Source, Space, Text, duration, literal, text
 
 pytestmark = pytest.mark.usefixtures("vaults")
 MARKER = "MARKER-SECRET"
@@ -240,3 +240,69 @@ def test_a_quota_for_the_whole_vault_isnt_told_to_be_inherited():
 def test_system_settings_can_be_left_out():
     assert "system.tf" not in tf(system(), kinds={"mounts", "auth"})
     assert "system.tf" not in tf(system(), ignore=["identity/group/*"])  # nor the aliases of those groups
+
+
+# --------------------------------------------------------------------------- child namespaces
+
+
+def tree(*spaces: Space, **kw) -> dict[str, str]:
+    return codify.tree_files(codify.codify_spaces(list(spaces), **kw), source="Bao")
+
+
+def test_one_namespace_writes_what_it_always_has():
+    s = Source(mounts={"kv": {"type": "kv"}}, policies={"p": "x\n"})
+    assert tree(Space(source=s)) == codify.files(codify.codify(s), source="Bao")
+    t = codify.codify_spaces([Space(namespace="admin", source=s)])
+    assert codify.tree_files(t, source="Bao") == codify.files(codify.codify(s), source="Bao", namespace="admin")
+
+
+def test_each_child_namespace_gets_a_folder_with_its_namespace_in_the_provider():
+    kv = Source(mounts={"kv": {"type": "kv"}})
+    out = tree(Space(source=kv, children={"team-a": {}}),
+               Space(path="team-a", namespace="team-a", source=kv, children={"apps": {}}),
+               Space(path="team-a/apps", namespace="team-a/apps", source=Source(policies={"p": "x\n"})))
+    assert 'provider "vault" {}' in out["versions.tf"]
+    assert 'namespace = "team-a"' in out["team-a/versions.tf"]
+    assert 'namespace = "team-a/apps"' in out["team-a/apps/versions.tf"]
+    assert 'path = "kv"' in out["team-a/mounts.tf"] and "team-a/apps/policies.tf" in out
+    assert "VAULT_NAMESPACE" not in out["team-a/README.md"] and "team-a/apps" in out["team-a/apps/README.md"]
+    assert "`team-a/`" in out["README.md"] and "`team-a/apps/`" in out["README.md"]
+
+
+def test_a_namespace_is_adopted_by_its_parent_and_protected():
+    out = tree(Space(source=Source(), children={"team-a": {"owner": "payments"}, "team-c": {}}),
+               Space(path="team-a", namespace="team-a", source=Source()),
+               Space(path="team-c", namespace="team-c", source=Source()))
+    ns = out["namespaces.tf"]
+    assert 'resource "vault_namespace" "team_a"' in ns and 'path = "team-a"' in ns
+    assert '"owner" = "payments"' in ns and ns.count("custom_metadata") == 1
+    assert ns.count("prevent_destroy = true") == 2
+    assert 'to = vault_namespace.team_a\n  id = "team-a"' in out["imports.tf"]
+
+
+def test_namespaces_are_counted_and_what_they_leave_out_says_where():
+    t = codify.codify_spaces([Space(source=Source(), children={"team-a": {}}),
+                              Space(path="team-a", namespace="team-a", source=Source(mounts={"kv": {"type": "kv"}}),
+                                    missing=["list on sys/namespaces"])])
+    assert t.counts == {"mounts": 1, "namespaces": 1}
+    assert {"path": "team-a/kv/", "reason": "kv: its secrets, and KV settings such as versions kept"} in t.left_out
+    assert t.missing == ["team-a/: list on sys/namespaces"] and len(t.resources) == 2
+
+
+def test_ignore_leaves_out_a_namespace_and_everything_in_it():
+    kv = Source(mounts={"kv": {"type": "kv"}})
+    out = tree(Space(source=kv, children={"team-a": {}, "team-c": {}}),
+               Space(path="team-a", namespace="team-a", source=kv), Space(path="team-c", namespace="team-c", source=kv,
+                                                                            children={"x": {}}),
+               Space(path="team-c/x", namespace="team-c/x", source=kv), ignore=["sys/namespaces/team-c", "policy:*"])
+    assert "team-a/mounts.tf" in out and not any(f.startswith("team-c/") for f in out)
+    assert '"team-c"' not in out["namespaces.tf"]
+
+
+def test_a_namespace_that_couldnt_be_read_is_still_adopted_and_said_so():
+    t = codify.codify_spaces([Space(source=Source(), children={"team-a": {}}),
+                              Space(path="team-a", namespace="team-a", source=None, missing=["read on sys/mounts and sys/auth"])])
+    out = codify.tree_files(t, source="Bao")
+    assert "namespaces.tf" in out and not any(f.startswith("team-a/") for f in out)
+    assert t.missing == ["team-a/: read on sys/mounts and sys/auth"]
+    assert "team-a/: read on sys/mounts and sys/auth" in out["README.md"]

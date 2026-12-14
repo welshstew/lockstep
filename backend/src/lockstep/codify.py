@@ -15,6 +15,11 @@ token. Each becomes a pair of variables feeding the provider's write-only argume
 keeps the secret it has. Write-only arguments need OpenTofu or Terraform 1.11. No value Vault does
 return that could hold a secret is ever written to a file.
 
+Namespaces (Vault Enterprise, OpenBao): `read_spaces()` reads the namespaces below too, and
+`codify_spaces()` gives each a folder of its path with the provider set to that namespace, its own
+state, and a `vault_namespace` in the parent that adopts it. Importing a resource into a namespace
+goes through the provider's namespace, so one configuration can't adopt several namespaces at once.
+
 See docs/proposals/opentofu-state-and-codify.md.
 """
 
@@ -38,6 +43,7 @@ KINDS = ("mounts", "auth", "policies", "roles", "pki", "database", "transit", "s
 PROVIDER = "~> 5.10"
 TOOL_VERSION = ">= 1.11.0"  # write-only arguments, ephemeral variables
 MAX_NAMES = 5000
+MAX_NAMESPACES = 200
 
 # Mounts every Vault has, and that nothing may disable
 SYSTEM_TYPES = {"system", "identity", "cubbyhole", "token", "agent_registry", "ns_system", "ns_identity",
@@ -87,8 +93,8 @@ async def read(v: VaultClient, kinds: set[str] | None = None) -> Source:
                 if e.denied:
                     s.missing.append(what)
                     return None
-                if e.status in (404, 405):
-                    return None
+                if e.status in (404, 405) or (e.status == 400 and "root namespace" in e.message):
+                    return None  # audit devices and quotas are only in the root namespace
                 raise
 
     async def settings(base: str, shown: str) -> None:
@@ -164,6 +170,69 @@ async def read(v: VaultClient, kinds: set[str] | None = None) -> Source:
     await asyncio.gather(*jobs)
     s.missing = sorted(set(s.missing))
     return s
+
+
+@dataclass
+class Space:
+    """One namespace and what was read from it. Paths are relative to the namespace codified from."""
+
+    path: str = ""  # "" for that namespace, "team-a", "team-a/apps"
+    namespace: str | None = None  # in full, as the provider takes it
+    source: Source | None = None  # None: couldn't be read
+    children: dict[str, dict] = field(default_factory=dict)  # direct child name -> its custom metadata
+    missing: list[str] = field(default_factory=list)
+
+
+def _join(*parts: str | None) -> str:
+    return "/".join(p.strip("/") for p in parts if p and p.strip("/"))
+
+
+async def read_spaces(v: VaultClient, open_namespace: Callable[[str], VaultClient], kinds: set[str] | None = None, *,
+                      base: str | None = None, children: bool = False, ignore: list[str] | None = None) -> list[Space]:
+    """The namespace `v` is in (`base`), and with `children` every namespace below it, parents first.
+    `open_namespace(full path)` gives a client for one. Namespaces `ignore` names (`sys/namespaces/team-c`)
+    aren't read. A child that can't be read is noted in `missing`; the namespace codified from must be."""
+    ignored = ignorer(ignore or [])
+    out: list[Space] = []
+
+    async def visit(path: str, client: VaultClient) -> None:
+        space = Space(path=path, namespace=_join(base, path) or None)
+        out.append(space)
+        try:
+            space.source = await read(client, kinds)
+        except CodifyError:
+            if not path:
+                raise
+            space.missing.append("read on sys/mounts and sys/auth")
+            return
+        except VaultError as e:
+            if not path or not e.denied:
+                raise
+            space.missing.append(e.message)
+            return
+        if not children:
+            return
+        try:
+            data = (await client.request("LIST", "sys/namespaces")).get("data") or {}
+        except VaultError as e:
+            if e.denied:
+                space.missing.append("list on sys/namespaces")
+            elif e.status not in (400, 404, 405):  # 404: none, or a Vault without namespaces
+                raise
+            return
+        info = data.get("key_info") or {}
+        for key in sorted(data.get("keys") or []):
+            name = key.strip("/")
+            if ignored(f"sys/namespaces/{_join(path, name)}"):
+                continue
+            space.children[name] = dict((info.get(key) or {}).get("custom_metadata") or {})
+            if len(out) >= MAX_NAMESPACES:
+                raise CodifyError(f"more than {MAX_NAMESPACES} namespaces: leave some out (sys/namespaces/…)")
+            async with open_namespace(_join(base, path, name)) as child:
+                await visit(_join(path, name), child)
+
+    await visit("", v)
+    return out
 
 
 # --------------------------------------------------------------------------- HCL
@@ -370,7 +439,7 @@ class Codified:
 
     @property
     def counts(self) -> dict[str, int]:
-        return {k: n for k in KINDS if (n := sum(r.kind == k for r in self.resources))}
+        return {k: n for k in _FILES if (n := sum(r.kind == k for r in self.resources))}
 
 
 def _set(attrs: Attrs, name: str, value: Any, default: Any = None) -> None:
@@ -714,14 +783,18 @@ def duration(n: int) -> str:
 # --------------------------------------------------------------------------- files
 
 _FILES = {"mounts": "mounts.tf", "auth": "auth.tf", "policies": "policies.tf", "roles": "roles.tf",
-          "pki": "pki.tf", "database": "database.tf", "transit": "transit.tf", "system": "system.tf"}
+          "pki": "pki.tf", "database": "database.tf", "transit": "transit.tf", "system": "system.tf",
+          "namespaces": "namespaces.tf"}
 LABELS = {"mounts": "Secrets engines", "auth": "Auth methods", "policies": "Policies", "roles": "Auth roles",
           "pki": "PKI roles", "database": "Database connections and roles", "transit": "Transit keys",
-          "system": "System settings and groups"}
+          "system": "System settings and groups", "namespaces": "Namespaces"}
 
 
-def files(c: Codified, *, source: str = "", namespace: str | None = None) -> dict[str, str]:
-    """File name -> text."""
+def files(c: Codified, *, source: str = "", namespace: str | None = None, provider_namespace: str | None = None,
+          folders: list[str] | None = None) -> dict[str, str]:
+    """File name -> text. `namespace`: the one the README says to set in VAULT_NAMESPACE; `provider_namespace`:
+    one written in the provider block instead. `folders`: the namespaces below, each in its own folder."""
+    provider = f'provider "vault" {{\n  namespace = {literal(provider_namespace)}\n}}' if provider_namespace else 'provider "vault" {}'
     out = {"versions.tf": f'''terraform {{
   required_version = "{TOOL_VERSION}"
   required_providers {{
@@ -733,7 +806,7 @@ def files(c: Codified, *, source: str = "", namespace: str | None = None) -> dic
 }}
 
 # The address and token come from VAULT_ADDR and VAULT_TOKEN.
-provider "vault" {{}}
+{provider}
 '''}
     for kind, name in _FILES.items():
         rs = [r for r in c.resources if r.kind == kind]
@@ -746,7 +819,7 @@ provider "vault" {{}}
         out["variables.tf"] = ("# Secrets Vault doesn't return. Left null, Vault keeps the one it has.\n"
                                "# To set one, give its value and raise its version.\n\n"
                                + "\n".join(_variables(x) for x in c.secrets))
-    out["README.md"] = _readme(c, source=source, namespace=namespace)
+    out["README.md"] = _readme(c, source=source, namespace=namespace, folders=folders or [])
     return out
 
 
@@ -775,7 +848,7 @@ def _version() -> str:
         return "dev"
 
 
-def _readme(c: Codified, *, source: str, namespace: str | None) -> str:
+def _readme(c: Codified, *, source: str, namespace: str | None, folders: list[str]) -> str:
     date = time.strftime("%Y-%m-%d", time.gmtime())
     rows = "\n".join(f"| `{_FILES[k]}` | {LABELS[k]}: {n} |" for k, n in c.counts.items())
     parts = [f'''# {source or "Vault"} as OpenTofu
@@ -807,6 +880,11 @@ Secrets engines, auth methods and Transit keys have `prevent_destroy`, because d
 Audit devices have it too, because without one Vault stops logging requests.
 It only guards a block that's still there: deleting the whole block lets OpenTofu destroy the object.
 ''']
+    if folders:
+        parts.append("## Namespaces\n\nThe namespaces below this one each have a folder, with their own state: run `tofu init` and "
+                     "`tofu plan` in each the same way. Its `versions.tf` names the namespace, so leave VAULT_NAMESPACE as it is "
+                     "here. This folder's `namespaces.tf` adopts the namespaces themselves.\n\n"
+                     + "".join(f"- `{f}/`\n" for f in folders))
     if c.secrets:
         parts.append("## Secrets\n\nVault doesn't return these, so they aren't here. Vault keeps the ones it has until you set "
                      "a variable and raise its version (`variables.tf`). They're write-only: OpenTofu doesn't keep them in state.\n\n"
@@ -818,6 +896,81 @@ It only guards a block that's still there: deleting the whole block lets OpenTof
         parts.append("## Couldn't be read\n\nThe token was missing these rights, so some objects aren't here:\n\n"
                      + "\n".join(f"- {m}" for m in c.missing) + "\n")
     return "\n".join(parts)
+
+
+@dataclass
+class Tree:
+    """Each namespace codified: its folder's resources, and what's left out or missing from all of them,
+    with paths that say which namespace (`team-a/kv/`)."""
+
+    parts: list[tuple[Space, Codified]] = field(default_factory=list)  # the namespaces that get a folder
+    missing: list[str] = field(default_factory=list)
+
+    @property
+    def resources(self) -> list[Resource]:
+        return [r for _, c in self.parts for r in c.resources]
+
+    @property
+    def secrets(self) -> list[Secret]:
+        return [x for _, c in self.parts for x in c.secrets]
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return {k: n for k in _FILES if (n := sum(r.kind == k for r in self.resources))}
+
+    @property
+    def left_out(self) -> list[dict[str, str]]:
+        return [{**x, "path": _join(s.path, x["path"]) + ("/" if x["path"].endswith("/") else "")}
+                for s, c in self.parts for x in c.left_out]
+
+
+def codify_spaces(spaces: list[Space], kinds: set[str] | None = None, ignore: list[str] | None = None) -> Tree:
+    """`codify` for each namespace, and a `vault_namespace` in each parent that adopts its children.
+    `sys/namespaces/team-c` in `ignore` leaves out that namespace and everything in it."""
+    ignored = ignorer(ignore or [])
+    out = Tree()
+    by_path: dict[str, Codified] = {}
+    for s in spaces:
+        if s.path and ignored(f"sys/namespaces/{s.path}"):
+            continue
+        c = codify(s.source, kinds, ignore) if s.source is not None else Codified()
+        c.missing = sorted(set(c.missing) | set(s.missing))
+        out.missing += [f"{s.path}/: {m}" if s.path else m for m in c.missing]
+        by_path[s.path] = c
+        if s.source is not None:
+            out.parts.append((s, c))
+        taken: set[str] = set()
+        for name, meta in sorted(s.children.items()):
+            if ignored(f"sys/namespaces/{_join(s.path, name)}"):
+                continue
+            base = label = _tf_name(name)
+            n = 2
+            while label in taken:
+                label, n = f"{base}_{n}", n + 1
+            taken.add(label)
+            attrs: Attrs = [("path", name)]
+            _set(attrs, "custom_metadata", dict(sorted(meta.items())))
+            c.resources.append(Resource("namespaces", f"sys/namespaces/{name}", "vault_namespace", label, name, attrs,
+                                        protect=True))
+    for s in spaces:  # one that couldn't be read gets no folder: its parent's README says so
+        parent = by_path.get(s.path.rpartition("/")[0])
+        if s.source is None and s.path in by_path and parent is not None:
+            parent.missing += [f"{s.path}/: {m}" for m in s.missing]
+    return out
+
+
+def tree_files(t: Tree, *, source: str = "") -> dict[str, str]:
+    """File name -> text: the namespace codified from at the top, each one below in a folder of its path."""
+    if not t.parts:
+        return {}
+    base, *rest = t.parts
+    folders = [s.path for s, c in rest if c.resources]
+    out = files(base[1], source=source, namespace=base[0].namespace, folders=folders)
+    for s, c in rest:
+        if c.resources:
+            out |= {f"{s.path}/{name}": body for name, body in
+                    files(c, source=f"{source or 'Vault'}, namespace {s.namespace}", provider_namespace=s.namespace).items()}
+    return out
 
 
 def zipped(fs: dict[str, str], folder: str = "opentofu") -> bytes:

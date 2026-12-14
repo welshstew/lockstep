@@ -87,7 +87,9 @@ def add_parsers(sub) -> None:
     t.add_argument("--only", action="append", default=[], choices=codify.KINDS, help="only these; repeatable")
     t.add_argument("--ignore", action="append", default=[], metavar="PATH",
                    help="leave out this path and everything under it (* patterns): pki-dev, auth/jwt/role/ci-*, "
-                        "policy:test-*; repeatable")
+                        "policy:test-*, sys/namespaces/team-c; repeatable")
+    t.add_argument("--namespaces", action="store_true",
+                   help="every namespace below this one too (Vault Enterprise, OpenBao), each in a folder of its path")
     add_side_args(t, "vault", locations=False)
     add_tls_args(t)
 
@@ -128,17 +130,18 @@ async def run_codify(args) -> int:
     kinds = set(args.only) or None
     try:
         async with client_for(conn, settings) as v:
-            source = await codify.read(v, kinds)
+            spaces = await codify.read_spaces(v, lambda ns: client_for(conn, settings, ns), kinds, base=conn.namespace, children=args.namespaces,
+                                              ignore=args.ignore)
     except VaultError as e:
         raise CliError(f"Vault: {e}") from e
     except codify.CodifyError as e:
         raise CliError(str(e)) from e
     finally:
         await revoke(conn, settings)
-    c = codify.codify(source, kinds, args.ignore)
+    c = codify.codify_spaces(spaces, kinds, args.ignore)
     if not c.resources:
         raise CliError("Nothing to codify" + (": missing " + ", ".join(c.missing) if c.missing else ""))
-    fs = codify.files(c, source=conn.name, namespace=t.namespace)
+    fs = codify.tree_files(c, source=conn.name)
     try:
         if args.out == "-":
             sys.stdout.buffer.write(codify.zipped(fs))
@@ -147,6 +150,7 @@ async def run_codify(args) -> int:
         else:
             out.mkdir(parents=True, exist_ok=True)
             for name, body in fs.items():
+                (out / name).parent.mkdir(parents=True, exist_ok=True)
                 (out / name).write_bytes(body.encode())
     except OSError as e:
         raise CliError(f"can't write {args.out}: {e.strerror or e}") from e

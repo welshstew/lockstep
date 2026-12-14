@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { CodifyResult } from "../types";
 import type { CompareSides } from "./PolicyCompare";
@@ -8,6 +8,7 @@ const KINDS: [string, string][] = [
   ["pki", "PKI roles"], ["database", "Database connections and roles"], ["transit", "Transit keys"],
   ["system", "System settings and groups"],
 ];
+const COUNTED: [string, string][] = [...KINDS, ["namespaces", "Namespaces"]];
 
 function save(base64: string, name: string) {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
@@ -26,20 +27,31 @@ export function Codify({ sides }: { sides: CompareSides }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ result: CodifyResult; label: string } | null>(null);
+  const [children, setChildren] = useState(false);  // whether the chosen Vault has namespaces below this one
+  const [withChildren, setWithChildren] = useState(false);
   const available = (["left", "right"] as const).filter((s) => sides[s]);
   const from = sides[side] ? side : available[0];
+  const connId = from ? sides[from]!.conn_id : null;
+  useEffect(() => {
+    setChildren(false);
+    if (!connId || !open) return;
+    let live = true;
+    api.namespaces(connId).then((d) => live && setChildren(d.supported && d.namespaces.length > 0)).catch(() => {});
+    return () => { live = false; };
+  }, [connId, open]);
   if (!from) return null;
 
   async function download() {
     const { conn_id, label } = sides[from]!;
     setBusy(true); setError(null); setDone(null);
     try {
-      const result = await api.configCodify(conn_id, [...kinds], ignore.split("\n").map((l) => l.trim()).filter(Boolean));
+      const result = await api.configCodify(conn_id, [...kinds], ignore.split("\n").map((l) => l.trim()).filter(Boolean),
+                                            children && withChildren);
       if (result.zip) save(result.zip, `${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "vault"}-opentofu.zip`);
       setDone({ result, label });
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  const counts = done ? KINDS.filter(([k]) => done.result.counts[k]).map(([k, l]) => `${l}: ${done.result.counts[k]}`) : [];
+  const counts = done ? COUNTED.filter(([k]) => done.result.counts[k]).map(([k, l]) => `${l}: ${done.result.counts[k]}`) : [];
   return (
     <section className="card codify" aria-label="Download as OpenTofu">
       <button type="button" className="pair-head" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -60,6 +72,10 @@ export function Codify({ sides }: { sides: CompareSides }) {
                 const n = new Set(old); if (e.target.checked) n.add(k); else n.delete(k); return n; })} /> {l}</label>
             ))}
           </div>
+          {children && (
+            <label className="inline-check"><input type="checkbox" checked={withChildren} onChange={(e) => setWithChildren(e.target.checked)} />
+              {" "}Include child namespaces <span className="subtle">(each in a folder of its own, with its own state; leave one out with <span className="mono">sys/namespaces/team-a</span>)</span></label>
+          )}
           <label className="field"><span>Leave out <span className="subtle">(one per line, with everything under it, * allowed)</span></span>
             <textarea className="mono" rows={3} aria-label="Objects to leave out" placeholder={"pki-dev\nauth/jwt/role/ci-*\npolicy:test-*"} value={ignore}
                       onChange={(e) => setIgnore(e.target.value)} /></label>

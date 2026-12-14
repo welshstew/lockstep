@@ -680,6 +680,7 @@ class CodifyRequest(BaseModel):
     conn_id: str
     kinds: list[Literal["mounts", "auth", "policies", "roles", "pki", "database", "transit", "system"]] | None = None  # None: all
     ignore: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=list, max_length=100)
+    namespaces: bool = False  # every namespace below this one too, each in its own folder
 
 
 class CodifyOut(BaseModel):
@@ -696,15 +697,16 @@ async def codify_vault(body: CodifyRequest, session: Sess, settings: Conf):
     kinds = set(body.kinds) if body.kinds else None
     async with client_for(conn, settings) as v:
         try:
-            source = await codify.read(v, kinds)
+            spaces = await codify.read_spaces(v, lambda ns: client_for(conn, settings, ns), kinds, base=conn.namespace, children=body.namespaces,
+                                              ignore=body.ignore)
         except VaultError as e:
             raise vault_http_error(e) from e
         except codify.CodifyError as e:
             raise HTTPException(400, detail={"message": str(e)}) from e
-    c = codify.codify(source, kinds, body.ignore)
-    files = codify.files(c, source=conn.name, namespace=conn.namespace) if c.resources else None
-    return CodifyOut(zip=base64.b64encode(codify.zipped(files)).decode() if files else None, counts=c.counts,
-                     left_out=c.left_out, missing=c.missing, secrets=len(c.secrets))
+    t = codify.codify_spaces(spaces, kinds, body.ignore)
+    files = codify.tree_files(t, source=conn.name) if t.resources else None
+    return CodifyOut(zip=base64.b64encode(codify.zipped(files)).decode() if files else None, counts=t.counts,
+                     left_out=t.left_out, missing=t.missing, secrets=len(t.secrets))
 
 
 @router.get("/profiles", response_model=list[ConfigProfile])

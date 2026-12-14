@@ -97,3 +97,48 @@ def test_vault_without_namespaces_says_so(client):
     r = client.post("/api/connections", json={"preset_id": 0, "auth": {"method": "token", "token": "root-a"}})
     out = client.get(f"/api/connections/{r.json()['id']}/namespaces").json()
     assert out["supported"] is False and out["namespaces"] == []
+
+
+def codified(client, conn_id, **body) -> tuple[dict, dict[str, str]]:
+    import base64
+    import io
+    import zipfile
+    r = client.post("/api/config/codify", json={"conn_id": conn_id, **body})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(out["zip"]))) as z:
+        return out, {n.removeprefix("opentofu/"): z.read(n).decode() for n in z.namelist()}
+
+
+def test_codify_with_child_namespaces(client):
+    root = connect(client, method="token", token="root-b")["id"]
+    out, fs = codified(client, root)  # without: only the namespace it's in, as before
+    assert not any("/" in f for f in fs) and "namespaces.tf" not in fs
+
+    out, fs = codified(client, root, namespaces=True, ignore=["sys/namespaces/team-c"])
+    assert 'path = "team-a"' in fs["namespaces.tf"] and '"team-c"' not in fs["namespaces.tf"]
+    assert 'namespace = "team-a"' in fs["team-a/versions.tf"] and 'path = "apps"' in fs["team-a/namespaces.tf"]
+    assert 'namespace = "team-a/apps"' in fs["team-a/apps/versions.tf"]
+    assert '"app-config"' in fs["team-a/apps/mounts.tf"] and "`team-a/apps/`" in fs["README.md"]
+    assert not any(f.startswith("team-c/") for f in fs)
+    assert out["counts"]["namespaces"] == 2  # team-a, and team-a/apps in it
+    assert any(x["path"] == "team-a/apps/app-config/" for x in out["left_out"])
+
+
+def test_codify_from_a_namespace_writes_its_children_in_full(client):
+    a = connect(client, "team-a", method="token", token="root-b")["id"]
+    _, fs = codified(client, a, namespaces=True)
+    assert 'provider "vault" {}' in fs["versions.tf"] and "VAULT_NAMESPACE=team-a" in fs["README.md"]
+    assert 'namespace = "team-a/apps"' in fs["apps/versions.tf"]
+
+
+def test_codify_cli_writes_a_folder_per_namespace(tmp_path, monkeypatch):
+    from conftest import VAULT_B
+    from lockstep.cli import main
+    for var in ("VAULT_TOKEN", "VAULT_NAMESPACE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LOCKSTEP_VAULT_TOKEN", "root-b")
+    assert main(["config", "codify", "--vault-addr", VAULT_B, "--namespaces", "--only", "mounts",
+                 "--out", str(tmp_path / "d")]) == 0
+    assert 'namespace = "team-a/apps"' in (tmp_path / "d" / "team-a" / "apps" / "versions.tf").read_text()
+    assert "team-a" in (tmp_path / "d" / "namespaces.tf").read_text()

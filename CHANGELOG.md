@@ -5,6 +5,19 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-14
+
+Download as OpenTofu can now take in the namespaces below the one you're in, each in a folder of its own.
+
+**Upgrading from 1.4:** nothing to change. Without **Include child namespaces** the download is the same as before.
+
+### Added
+- **Child namespaces in Download as OpenTofu:** on Vault Enterprise or OpenBao, **Include child namespaces** (`lockstep config codify --namespaces`) codifies every namespace below the one you're in, each in a folder of its path with its own state, the provider set to that namespace, and the namespaces themselves adopted by their parent (`vault_namespace`). `sys/namespaces/team-c` leaves one out.
+
+### Fixed
+- Codifying from a namespace other than the root no longer fails on audit devices and quotas, which only the root namespace has.
+- **Policies → Roles** lists auth mounts enabled after you signed in: each view loads the mounts again when it opens, and a reload button (↻) beside the mount choices refreshes them in place. Before, a new Kubernetes or JWT mount only appeared after signing out and back in.
+
 ## [1.4.0] - 2026-12-11
 
 Drift from OpenTofu state can now be checked on a schedule: the Helm chart runs the check, differences you've accepted expire, and policies get the same reports as the rest of the configuration.

@@ -296,8 +296,8 @@ export const api = {
     call<ConfigCompare>("POST", "/api/config/compare", { left, right, ...(profile ? { profile } : {}) }),
   configCopy: (body: { conn_id: string; source: "mount" | "auth" | "engine"; path: string; to_path?: string }) =>
     call<{ tunes?: AccessChanges["tunes"]; engine_objects?: AccessChanges["engine_objects"]; notes: string[] }>("POST", "/api/config/copy", body),
-  configCodify: (connId: string, kinds: string[], ignore: string[]) =>
-    call<CodifyResult>("POST", "/api/config/codify", { conn_id: connId, kinds, ignore }),
+  configCodify: (connId: string, kinds: string[], ignore: string[], namespaces = false) =>
+    call<CodifyResult>("POST", "/api/config/codify", { conn_id: connId, kinds, ignore, namespaces }),
   configProfiles: () => call<PolicyProfile[]>("GET", "/api/config/profiles"),
   authUserMounts: (connId: string) => call<AuthUserMount[]>("GET", `/api/authusers/mounts?${q({ conn_id: connId })}`),
   authUsers: (connId: string, mount: string) => call<AuthUsersList>("GET", `/api/authusers?${q({ conn_id: connId, mount })}`),

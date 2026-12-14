@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 1.4.0
-appVersion: "1.4.0"
+version: 1.5.0
+appVersion: "1.5.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,20 +17,16 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:1.4.0
+      image: ghcr.io/welshstew/lockstep:1.5.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
     - kind: added
-      description: "configDrift: a CronJob that compares a Vault's configuration and policies with OpenTofu state, and fails on drift"
-    - kind: added
-      description: "CLI: lockstep config strip-state copies an OpenTofu state without its secrets, for scheduled checks"
-    - kind: added
-      description: "CLI: waivers that expire for config compare --tofu-state and policy diff"
-    - kind: added
-      description: "CLI: SARIF, JUnit and Markdown reports and a baseline for policy diff"
+      description: "Download as OpenTofu includes child namespaces on Vault Enterprise and OpenBao, a folder per namespace"
     - kind: fixed
-      description: "CLI: lockstep config managed reads state from a pipe"
+      description: "Download as OpenTofu works from a namespace other than the root"
+    - kind: fixed
+      description: "Policies, Roles lists auth mounts enabled after signing in"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

@@ -50,3 +50,29 @@ def test_namespace_picker_moves_a_side_without_signing_in_again(page):
     expect(picker.locator("option", has_text="team-a/apps/")).to_have_count(1)
     picker.select_option(value=picker.locator("option[value^='up:']").get_attribute("value"))
     expect(picker.locator("option").first).to_have_text("root namespace")
+
+
+def test_download_as_opentofu_with_child_namespaces(page, tmp_path):
+    import zipfile
+    page.get_by_role("tab", name="Compare", exact=True).click()
+    card = side(page, "left")
+    if card.get_by_role("combobox").first.input_value() != "__new__" and card.locator(".conn-chip").count():
+        card.get_by_role("combobox").first.select_option("__new__")
+    sel = card.locator("label.field", has=page.locator("> span", has_text="Vault")).first.locator("select")
+    sel.select_option(value=sel.locator("option", has_text="Vault B").first.get_attribute("value"))
+    card.get_by_role("button", name="Token", exact=True).click()
+    card.get_by_label("Token", exact=True).fill("root-b")
+    card.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("tab", name="Configuration").click()
+    panel = page.get_by_role("region", name="Download as OpenTofu")
+    panel.get_by_role("button", name="Download as OpenTofu").click()
+    panel.get_by_label("Include child namespaces").check()
+    panel.get_by_label("Objects to leave out").fill("sys/namespaces/team-c")
+    with page.expect_download() as d:
+        panel.get_by_role("button", name="Download", exact=True).click()
+    d.value.save_as(tmp_path / "x.zip")
+    with zipfile.ZipFile(tmp_path / "x.zip") as z:
+        names = z.namelist()
+        assert 'namespace = "team-a/apps"' in z.read("opentofu/team-a/apps/versions.tf").decode()
+    assert "opentofu/namespaces.tf" in names and not any(n.startswith("opentofu/team-c/") for n in names)
+    expect(panel.get_by_role("status")).to_contain_text("Namespaces: 2")

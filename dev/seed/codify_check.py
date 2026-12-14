@@ -4,6 +4,10 @@
     codify_check.py plan < x.zip    tofu plan what codify wrote: every object imported, nothing changed
     codify_check.py apply < x.zip   the same, then apply it and expect an empty second plan; prints the state
                                     (tofu show -json) for `config compare --tofu-state`
+    codify_check.py namespaces      give it namespaces (team-a, team-a/apps, team-c) with objects in each;
+                                    prints "namespaces ready", or "no namespaces" on a Vault without them
+
+A zip from `codify --namespaces` has a folder for each namespace: every one is planned (and applied).
 
 VAULT_ADDR and VAULT_TOKEN say which Vault. `apply` writes nothing to Vault when the plan is clean,
 and refuses to run otherwise.
@@ -196,46 +200,85 @@ def groups(addr: str, token: str) -> int:
     return 7
 
 
+def namespaces() -> None:
+    addr, token = os.environ["VAULT_ADDR"], os.environ["VAULT_TOKEN"]
+
+    def post(ns: str, path: str, body: dict) -> int:
+        headers = {"X-Vault-Token": token, **({"X-Vault-Namespace": ns} if ns else {})}
+        req = urllib.request.Request(f"{addr}/v1/{path}", json.dumps(body).encode(), headers, method="POST")
+        try:
+            return urllib.request.urlopen(req, timeout=20).status
+        except urllib.error.HTTPError as e:
+            if ns == "" and path.startswith("sys/namespaces/") and e.code in (400, 404, 405):
+                return e.code
+            sys.exit(f"{ns}/{path}: {e.code} {e.read().decode()}")
+
+    if post("", "sys/namespaces/team-a", {"custom_metadata": {"owner": "payments"}}) >= 400:
+        print("no namespaces on this server")
+        return
+    post("team-a", "sys/namespaces/apps", {})
+    post("", "sys/namespaces/team-c", {})
+    for ns, mount in (("team-a", "app-config"), ("team-a/apps", "web"), ("team-c", "service")):
+        post(ns, f"sys/mounts/{mount}", {"type": "kv", "options": {"version": "2"}, "description": f"{ns} config"})
+        post(ns, f"sys/policies/acl/{mount}-read", {"policy": f'path "{mount}/data/*" {{\n  capabilities = ["read"]\n}}\n'})
+    post("team-a", "sys/mounts/transit", {"type": "transit"})
+    post("team-a", "transit/keys/orders", {"type": "aes256-gcm96"})
+    post("team-a", "sys/auth/approle", {"type": "approle"})
+    post("team-a", "auth/approle/role/ci", {"token_policies": ["app-config-read"], "token_ttl": 3600})
+    print("namespaces ready")
+
+
 def check(apply: bool) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
             for info in z.infolist():
                 if MARKER.encode() in z.read(info):
                     sys.exit(f"{info.filename} holds a secret value")
-                (Path(tmp) / Path(info.filename).name).write_bytes(z.read(info))
+                to = Path(tmp) / Path(info.filename).relative_to("opentofu")
+                to.parent.mkdir(parents=True, exist_ok=True)
+                to.write_bytes(z.read(info))
+        # The namespace codified from, then each one below it in its folder
+        folders = sorted((f.parent for f in Path(tmp).rglob("versions.tf")), key=lambda f: len(f.parts))
+        for folder in folders:
+            if folder != Path(tmp):
+                say(f"-- namespace folder {folder.relative_to(tmp)}/")
+            check_folder(folder, apply, top=folder == Path(tmp))
 
-        def tofu(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
-            r = subprocess.run(["tofu", f"-chdir={tmp}", *args], text=True, capture_output=True)
-            if r.returncode not in ok:
-                sys.exit(f"tofu {args[0]}: exit {r.returncode}\n{r.stdout[-4000:]}\n{r.stderr[-4000:]}")
-            return r
 
-        fmt = tofu("fmt", "-check", ok=(0, 3))
-        if fmt.stdout.strip():
-            sys.exit(f"not formatted as tofu fmt does: {fmt.stdout}")
-        tofu("init", "-no-color")
-        tofu("plan", "-no-color", "-input=false", "-out=plan.out")
-        changes = json.loads(tofu("show", "-json", "plan.out").stdout)["resource_changes"]
-        dirty = 0
-        for r in changes:
-            c = r["change"]
-            if c["actions"] == ["no-op"] and c.get("importing"):
-                continue
-            dirty += 1
-            before, after = c.get("before") or {}, c.get("after") or {}
-            fields = sorted(k for k in {*before, *after} if before.get(k) != after.get(k))
-            say(f"NOT CLEAN {r['address']}: {'/'.join(c['actions'])} {', '.join(fields)}")
-        if dirty or not changes:
-            sys.exit(f"{dirty} of {len(changes)} objects would change")
-        say(f"plan: {len(changes)} to import, nothing to change")
-        if apply:
-            tofu("apply", "-no-color", "plan.out")
-            if MARKER in (Path(tmp) / "terraform.tfstate").read_text():
-                sys.exit("the state holds a secret value")
-            tofu("plan", "-no-color", "-input=false", "-detailed-exitcode")
-            say("applied: the second plan is empty")
+def check_folder(tmp: Path, apply: bool, top: bool) -> None:
+    def tofu(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+        r = subprocess.run(["tofu", f"-chdir={tmp}", *args], text=True, capture_output=True)
+        if r.returncode not in ok:
+            sys.exit(f"tofu {args[0]} in {tmp.name}: exit {r.returncode}\n{r.stdout[-4000:]}\n{r.stderr[-4000:]}")
+        return r
+
+    fmt = tofu("fmt", "-check", ok=(0, 3))
+    if fmt.stdout.strip():
+        sys.exit(f"not formatted as tofu fmt does: {fmt.stdout}")
+    tofu("init", "-no-color")
+    tofu("plan", "-no-color", "-input=false", "-out=plan.out")
+    changes = json.loads(tofu("show", "-json", "plan.out").stdout)["resource_changes"]
+    dirty = 0
+    for r in changes:
+        c = r["change"]
+        if c["actions"] == ["no-op"] and c.get("importing"):
+            continue
+        dirty += 1
+        before, after = c.get("before") or {}, c.get("after") or {}
+        fields = sorted(k for k in {*before, *after} if before.get(k) != after.get(k))
+        say(f"NOT CLEAN {r['address']}: {'/'.join(c['actions'])} {', '.join(fields)}")
+    if dirty or not changes:
+        sys.exit(f"{dirty} of {len(changes)} objects would change")
+    say(f"plan: {len(changes)} to import, nothing to change")
+    if apply:
+        tofu("apply", "-no-color", "plan.out")
+        if MARKER in (Path(tmp) / "terraform.tfstate").read_text():
+            sys.exit("the state holds a secret value")
+        tofu("plan", "-no-color", "-input=false", "-detailed-exitcode")
+        say("applied: the second plan is empty")
+        if top:
             print(tofu("show", "-json").stdout)
 
 
 if __name__ == "__main__":
-    {"fill": fill, "plan": lambda: check(False), "apply": lambda: check(True)}[sys.argv[1]]()
+    {"fill": fill, "plan": lambda: check(False), "apply": lambda: check(True), "namespaces": namespaces}[sys.argv[1]]()

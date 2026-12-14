@@ -126,6 +126,7 @@ def test_download_as_opentofu(page, sandbox, vault_a, tmp_path):
         page.get_by_role("tab", name="Configuration").click()
         panel = page.get_by_role("region", name="Download as OpenTofu")
         panel.get_by_role("button", name="Download as OpenTofu").click()
+        expect(panel.get_by_label("Include child namespaces")).to_have_count(0)  # Vault A has none
         for kind in ("Auth methods", "Policies", "Auth roles", "Database connections and roles", "Transit keys"):
             panel.get_by_label(kind).uncheck()
         panel.get_by_label("Objects to leave out").fill("pki-dev")

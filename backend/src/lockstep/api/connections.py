@@ -149,8 +149,9 @@ def check_signin_throttle(settings: Settings, keys: list[str]) -> None:
             "message": f"Too many failed sign-ins. Try again in {secs} second{'s' if secs != 1 else ''}."})
 
 
-def client_for(conn: Connection, settings: Settings) -> VaultClient:
-    return VaultClient(conn.url, settings, token=conn.token, namespace=conn.namespace,
+def client_for(conn: Connection, settings: Settings, namespace: str | None = None) -> VaultClient:
+    """A client for the connection, or with its token in another namespace (in full)."""
+    return VaultClient(conn.url, settings, token=conn.token, namespace=namespace or conn.namespace,
                        custom=conn.preset_id is None and conn.custom)
 
 
