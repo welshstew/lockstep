@@ -245,3 +245,12 @@ def test_approle_in_bundle_and_write(client, approle):
     out = client.post("/api/access/apply", json={"conn_id": conn, "roles": [spec], "expected": {pre["id"]: None}, "confirm": True}).json()[0]
     assert out["status"] == "applied"
     assert v.get(f"auth/{mount}/role/built").json()["data"]["secret_id_ttl"] == 3600
+
+
+def test_seconds_of_a_long_unitless_string_is_quick():
+    import time
+    for s in ("1" * 100_000 + "x", "1.1" * 30_000 + "x"):
+        t = time.perf_counter()
+        assert seconds(s) == s
+        assert time.perf_counter() - t < 0.5
+    assert seconds("1h30m") == 5400 and seconds("1.5s") == 1

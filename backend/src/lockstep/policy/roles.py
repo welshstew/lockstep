@@ -61,6 +61,7 @@ def kind_of(auth_type: str) -> Kind | None:
 
 
 _DUR = re.compile(r"(\d+(?:\.\d+)?)(ms|s|m|h|d)")
+_DURS = re.compile(r"(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+")  # the whole string, checked once before it's split
 
 
 def seconds(v: Any) -> Any:
@@ -71,10 +72,10 @@ def seconds(v: Any) -> Any:
         return int(v)
     if isinstance(v, str):
         s = v.replace(" ", "")
-        if s.isdigit():
+        if s.isdigit() and len(s) <= 18:
             return int(s)
-        parts = _DUR.findall(s)
-        if parts and "".join(a + b for a, b in parts) == s:
+        if len(s) <= 64 and _DURS.fullmatch(s):
+            parts = _DUR.findall(s)
             mult = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": DAY}
             return int(sum(float(a) * mult[b] for a, b in parts))
     return v

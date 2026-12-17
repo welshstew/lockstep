@@ -134,12 +134,14 @@ run "$NODE_IMAGE" sh -c "cd frontend && npm audit --json > ../$R/npm-audit.json;
 # ---------------------------------------------------------------- python SAST
 log "bandit: backend + seed source"
 BANDIT_ARGS="-r backend/src dev/seed -c backend/pyproject.toml -q"
+# code scanning gets medium severity and confidence and up; the JSON report (and the gate) keeps everything
+BANDIT_SARIF_LEVEL="-ll -ii"
 if [[ $NATIVE == 1 ]]; then
   bandit $BANDIT_ARGS -f json -o "$R/bandit.json"
-  bandit $BANDIT_ARGS -f sarif -o "$R/bandit.sarif"
+  bandit $BANDIT_ARGS $BANDIT_SARIF_LEVEL -f sarif -o "$R/bandit.sarif"
 else
   run "$PYTHON_IMAGE" sh -c "pip install -q --root-user-action=ignore 'bandit[sarif,toml]==$BANDIT_VERSION' && \
-    bandit $BANDIT_ARGS -f json -o $R/bandit.json; bandit $BANDIT_ARGS -f sarif -o $R/bandit.sarif; true"
+    bandit $BANDIT_ARGS -f json -o $R/bandit.json; bandit $BANDIT_ARGS $BANDIT_SARIF_LEVEL -f sarif -o $R/bandit.sarif; true"
 fi
 
 # ---------------------------------------------------------------- secrets

@@ -220,7 +220,7 @@ async def run_export(args, load_profile) -> int:
     where = f"{args.mount.strip('/')}" + (f"/{built.source.prefix}" if built.source.prefix else "")
     print(f"Exported {built.secrets} secret{'s' if built.secrets != 1 else ''} ({n_keys} keys) from "
           f"{t.addr} {where}{'' if to_stdout else f' to {args.output}'}"
-          f"{_protection(args, recipients, passphrase)}.", file=log)
+          f"{_protection(args, recipients, passphrase is not None)}.", file=log)
     sk = built.skipped
     if sk.ignored_paths or sk.ignored_keys:
         print(f"Left out by the rules: {sk.ignored_paths} secret(s), {sk.ignored_keys} key(s).", file=log)
@@ -320,7 +320,7 @@ async def _export_vault(args, settings, rules: ex.ExportRules, recipients: list[
     n_keys = sum(s.built.keys for s in built.sections)
     spaces = f" in {_count(h.namespaces, 'namespace')}" if args.namespaces else ""
     print(f"Exported {_count(h.secrets, 'secret')} ({n_keys} keys) from {_count(h.mounts, 'mount')}{spaces} of "
-          f"{t.addr}{'' if to_stdout else f' to {args.output}'}{_protection(args, recipients, passphrase)}.", file=log)
+          f"{t.addr}{'' if to_stdout else f' to {args.output}'}{_protection(args, recipients, passphrase is not None)}.", file=log)
     if args.no_encrypt:
         print(f"Warning: this file holds {_count(h.secrets, 'secret')} from {_count(h.mounts, 'mount')} in plain text.",
               file=log)
@@ -376,12 +376,13 @@ def _export_protection(args) -> tuple[list[str], str | None]:
     return recipients, passphrase
 
 
-def _protection(args, recipients: list[str], passphrase: str | None) -> str:
+def _protection(args, recipients: list[str], with_passphrase: bool) -> str:
+    """How the file is protected, in words. Takes whether there's a passphrase, never the passphrase."""
     if args.no_encrypt:
         return " in PLAIN TEXT: anyone with the file can read the values"
     if recipients:
         return f" (encrypted to {len(recipients)} age key{'s' if len(recipients) != 1 else ''})"
-    return " (encrypted with your passphrase)" if passphrase is not None else " (encrypted)"
+    return " (encrypted with your passphrase)" if with_passphrase else " (encrypted)"
 
 
 class _Output:

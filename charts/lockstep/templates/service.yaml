@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "lockstep.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
   {{- with .Values.service.annotations }}

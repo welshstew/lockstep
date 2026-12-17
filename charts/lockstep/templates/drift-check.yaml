@@ -12,6 +12,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ include "lockstep.driftServiceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
     app.kubernetes.io/component: drift-check
@@ -27,6 +28,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
     app.kubernetes.io/component: drift-check
@@ -47,6 +49,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
     app.kubernetes.io/component: drift-check

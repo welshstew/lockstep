@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: {{ include "lockstep.fullname" . }}-test
+  namespace: {{ .Release.Namespace }}
   # Not the app's selector labels: with them, the Service would route requests to this pod
   # (and the NetworkPolicy would apply to it).
   labels:

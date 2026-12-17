@@ -123,6 +123,7 @@ jobs:
           trusted-keys: ${{ env.TRUSTED }}
           comment: ${{ github.event_name == 'pull_request' }}
           fail-on-drift: "false"
+          sarif: "false"   # demo data: its findings aren't this repository's; the test reads the file
 
       - name: It found exactly the new drift
         env:
@@ -267,6 +268,7 @@ jobs:
           role: ci
           comment: ${{ github.event_name == 'pull_request' }}
           fail-on-drift: "false"
+          sarif: "false"   # a fixture plan: its findings aren't this repository's; the test reads the file
 
       - name: It found the widening, on real secrets, and kept the plan's secret out
         env:

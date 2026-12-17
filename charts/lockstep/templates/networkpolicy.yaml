@@ -3,6 +3,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "lockstep.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
 spec:
@@ -40,6 +41,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "lockstep.driftName" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
     app.kubernetes.io/component: drift-check
@@ -74,6 +76,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "lockstep.configDriftName" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
     app.kubernetes.io/component: config-drift

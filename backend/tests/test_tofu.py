@@ -849,3 +849,16 @@ def test_a_plus_inside_a_segment_is_literal_and_cheap_to_match():
     assert not rv._overlaps("a/" + "+" * 40 + "/z", "a/" + "x" * 40)
     assert rv._overlaps("a/+/z", "a/b/z") and not rv._overlaps("a/b+/z", "a/bc/z")
     assert time.monotonic() - t < 1
+
+
+def _one_policy_state(provider: str) -> dict:
+    return {"format_version": "1.0", "values": {"root_module": {"resources": [
+        {"address": "vault_policy.p", "mode": "managed", "type": "vault_policy", "provider_name": provider,
+         "values": {"name": "p", "policy": ""}}]}}}
+
+
+def test_state_tool_reads_the_registry_host():
+    assert tofu.state_tool(_one_policy_state("registry.terraform.io/hashicorp/vault")) == "terraform"
+    assert tofu.state_tool(_one_policy_state("registry.opentofu.org/hashicorp/vault")) == "opentofu"
+    # the host is the first part of the address, not any part that mentions a registry
+    assert tofu.state_tool(_one_policy_state("mirror.example/registry.terraform.io/hashicorp/vault")) == "opentofu"

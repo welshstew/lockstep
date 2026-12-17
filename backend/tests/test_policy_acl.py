@@ -233,3 +233,12 @@ def test_mixed_case_matching_agrees_with_vault(vaults, side, token):
 def test_matching_agrees_with_vault(vaults, side, token):
     """Random policies: Lockstep's answer must equal Vault's for every probe path."""
     _check_against(vaults[side], token, 150, SEGMENTS, 4, 20261121)
+
+
+def test_tokenizer_is_quick_on_unterminated_comments_and_strings():
+    import time
+    for text in ("/*" * 50_000, '"' + "a" * 100_000, "/*" + " " * 100_000):
+        t = time.perf_counter()
+        with pytest.raises(PolicyParseError):
+            parse_policy(text)
+        assert time.perf_counter() - t < 0.5

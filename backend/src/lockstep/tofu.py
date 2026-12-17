@@ -191,7 +191,8 @@ def state_resources(doc: dict) -> Iterator[tuple[str, str, dict]]:
 
 def state_tool(doc: dict) -> Literal["opentofu", "terraform"]:
     """Which tool wrote a state: each has its own provider registry."""
-    return "terraform" if any("registry.terraform.io/" in r["provider_name"] for r in _vault_resources(doc)) else "opentofu"
+    hosts = {str(r["provider_name"]).split("/", 1)[0] for r in _vault_resources(doc)}
+    return "terraform" if "registry.terraform.io" in hosts else "opentofu"
 
 
 def _vault_resources(doc: dict) -> Iterator[dict]:

@@ -3,6 +3,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ include "lockstep.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "lockstep.labels" . | nindent 4 }}
 spec:

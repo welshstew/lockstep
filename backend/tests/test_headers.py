@@ -1,5 +1,7 @@
 """Browser security headers sent by the app itself, and the switch for the API documentation."""
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -42,8 +44,9 @@ def test_hsts_only_over_https(app_with):
 
 def test_api_docs_get_a_policy_that_lets_swagger_load(app_with):
     r = app_with().get("/api/docs")
-    assert r.status_code == 200 and "cdn.jsdelivr.net" in r.text
-    assert "https://cdn.jsdelivr.net" in r.headers["content-security-policy"]
+    assert r.status_code == 200 and re.search(r'src="https://cdn\.jsdelivr\.net/', r.text)
+    sources = {d.split()[0]: d.split()[1:] for d in r.headers["content-security-policy"].split(";") if d.strip()}
+    assert "https://cdn.jsdelivr.net" in sources["script-src"]
     assert app_with().get("/api/openapi.json").status_code == 200
 
 

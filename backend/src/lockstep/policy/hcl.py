@@ -53,7 +53,6 @@ _TOKEN = re.compile(r"""
     (?P<ws>[ \t\r]+)
   | (?P<nl>\n)
   | (?P<comment>\#[^\n]*|//[^\n]*)
-  | (?P<block>/\*.*?\*/)
   | (?P<string>"(?:[^"\\\n]|\\.)*")
   | (?P<number>-?\d+(?:\.\d+)?)
   | (?P<ident>[A-Za-z_][A-Za-z0-9_.\-]*)
@@ -65,6 +64,13 @@ def _tokens(text: str) -> list[tuple[str, Any, int]]:
     out: list[tuple[str, Any, int]] = []
     pos, line = 0, 1
     while pos < len(text):
+        if text.startswith("/*", pos):  # a block comment, found with str.find rather than a lazy regex
+            end = text.find("*/", pos + 2)
+            if end < 0:
+                raise PolicyParseError("unterminated /* comment", line)
+            line += text.count("\n", pos, end)
+            pos = end + 2
+            continue
         m = _TOKEN.match(text, pos)
         if not m:
             snippet = text[pos:pos + 20].split("\n")[0]
