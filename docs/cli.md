@@ -28,7 +28,7 @@ With [pipx](https://pipx.pypa.io/), which installs the CLI into its own virtual 
 
 ```sh
 # a release (recommended); the CLI is in v0.2.0 and later
-pipx install "git+https://github.com/welshstew/lockstep@v1.5.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.6.0#subdirectory=backend"
 
 # or the latest code on main
 pipx install "git+https://github.com/welshstew/lockstep#subdirectory=backend"
@@ -39,7 +39,7 @@ lockstep --version
 [uv](https://docs.astral.sh/uv/) works the same way:
 
 ```sh
-uv tool install "git+https://github.com/welshstew/lockstep@v1.5.0#subdirectory=backend"
+uv tool install "git+https://github.com/welshstew/lockstep@v1.6.0#subdirectory=backend"
 ```
 
 To move to another release, run the same command with the new tag and `--force` (`pipx install --force ...`, `uv tool install --force ...`). To remove the CLI, run `pipx uninstall lockstep` or `uv tool uninstall lockstep`.
@@ -48,7 +48,7 @@ If you'd rather use a plain virtual environment:
 
 ```sh
 python3 -m venv ~/.venvs/lockstep
-~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.5.0#subdirectory=backend"
+~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.6.0#subdirectory=backend"
 ~/.venvs/lockstep/bin/lockstep --help
 ```
 
@@ -62,7 +62,7 @@ Every release image (`ghcr.io/welshstew/lockstep`, v0.2.0 and later, for amd64 a
 docker run --rm -it --entrypoint lockstep \
   -e VAULT_ADDR -e VAULT_TOKEN \
   -v "$PWD:/work" -w /work \
-  ghcr.io/welshstew/lockstep:1.5.0 \
+  ghcr.io/welshstew/lockstep:1.6.0 \
   compare --mount app-config -o report.yaml
 ```
 
@@ -80,7 +80,7 @@ A shell alias makes the image feel like an installed command:
 
 ```sh
 alias lockstep='docker run --rm -it --entrypoint lockstep -e VAULT_ADDR -e VAULT_TOKEN -e VAULT_NAMESPACE \
-  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.5.0'
+  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.6.0'
 ```
 
 ## Logging in
@@ -554,6 +554,35 @@ lockstep policy suggest --vault-addr https://vault-dev --mount app-config --patt
 - `--bundle ZIP` writes the admin bundle (HCL, `apply.sh`, README); `--terraform` or `--opentofu` add infrastructure code, `--provider '~> 4.0'` pins another provider version, `--tf-files` makes one `.tf` file per policy.
 
 `lockstep policy export FILE.hcl… --bundle ZIP` makes the same bundle from policy files you have, named after the files. It needs no Vault.
+
+### Policies and roles as HCL and a script
+
+Some places can't run OpenTofu. `lockstep policy export` and `lockstep policy promote` write a zip for them: `policies/<name>.hcl`, an `apply.sh` and a `README.md`. The script is POSIX `sh`: it needs the `vault` CLI and nothing else, and `sh apply.sh` works where bash isn't installed. It writes policies first, then auth roles, then deletes (roles, then policies). `./apply.sh --dry-run` shows what would change and writes nothing; any other argument is refused (exit 2) before anything runs. `VAULT_ADDR`, `VAULT_TOKEN` and `VAULT_NAMESPACE` come from the environment: the README names the namespace each side was read from, and which `VAULT_NAMESPACE` to run the script with.
+
+Roles (Kubernetes, JWT/OIDC and AppRole) are JSON heredocs piped to `vault write <path> -`, with every field written, defaults included, so a field set on the target but at its default on the source doesn't survive. AppRole role IDs and secret IDs are never exported.
+
+```sh
+# Every policy on a Vault, and the roles that use them
+lockstep policy export --vault-addr https://vault-dev --bundle dev.zip
+
+# What makes vault-prod match vault-dev (left is the source, right the target)
+lockstep policy promote --left-addr https://vault-dev --right-addr https://vault-prod \
+    --profile dev-prod.yaml --bundle promote.zip
+unzip promote.zip -d promote && cd promote
+VAULT_ADDR=https://vault-prod sh apply.sh --dry-run
+```
+
+- **`policy export` with no files** reads the Vault with the `--vault-*` options. It writes every policy except `root`, `default` and `default-ceiling`, and every Kubernetes, JWT/OIDC and AppRole role; the README warns about a role naming a policy the bundle doesn't write, and lists anything that couldn't be read for lack of rights. `--terraform` and `--opentofu` need policy files and are refused here.
+- **`policy promote`** compares the two Vaults as `policy compare` does and writes what differs into the right Vault. It takes the same `--profile`, `--profile-name`, `--map` and `--rewrite` options: a mapped policy is written under the right Vault's name, and rewrites are applied to the paths in the text written.
+- `policy promote --no-roles` leaves roles out.
+- `--map-mount SRC=DST` promotes the roles of auth mount `SRC` on the left to mount `DST` on the right; repeatable. Mounts are otherwise paired by path. A left mount with no partner is listed in the README as skipped; Lockstep doesn't enable mounts. Two left mounts can't go to one right mount (each would delete the other's roles): that's refused. A mount with more than 500 roles on either side is skipped, with a note, rather than compared in part.
+- `--deletes` also deletes what only the right Vault has, listed by name in the README. Off by default: those are listed as "only on the target, left alone". A role that couldn't be read on either side is neither written nor deleted, and a note says so.
+- **Refused (exit 2):** a side whose policies can't be listed, since every policy on the other side would look new or gone.
+- **Skipped, with a note:** two policies (or roles on one mount) that a profile's mapping would write to the same name, and a policy or role whose name Lockstep can't write. The same goes for `policy export`.
+- `--bundle -` writes the zip to standard output (not to a terminal). The summary and notes go to standard error.
+- **Exit codes:** 0 written, 3 nothing to export or promote (no file written), 2 couldn't (a Vault that can't be reached, bad options).
+
+With `policy promote`, a role the script writes that names a policy the target doesn't have, and the bundle doesn't write, gets a warning. So does a role that stays on the target while a policy it names is deleted, on any supported auth mount of the target, whether or not roles are promoted. Warnings are in the README, on standard error, and printed by `apply.sh` at the start of every run, the dry run included.
 
 ### Reviewing an OpenTofu plan
 

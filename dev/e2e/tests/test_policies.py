@@ -229,7 +229,7 @@ def test_compare_roles_and_build_one(page, sandbox, tmp_path):
         page.get_by_role("button", name="Download for an admin…").click()
     path = tmp_path / "r.zip"
     dl.value.save_as(path)
-    assert "roles/jwt/deploy-payments.json" in zipfile.ZipFile(path).namelist()
+    assert "role 'auth/jwt/role/deploy-payments'" in zipfile.ZipFile(path).read("apply.sh").decode()
 
 
 def test_write_a_built_policy_to_vault(page, sandbox, vault_a):
@@ -494,3 +494,96 @@ def test_create_a_userpass_user_with_chosen_policies(page, sandbox, vault_a):
         assert vault_a.c.get(f"auth/userpass/users/{name}").json()["data"]["token_policies"] == ["lockstep-readonly"]
     finally:
         vault_a.c.delete(f"auth/userpass/users/{name}")
+
+
+def test_download_differences_as_hcl_and_script(page, sandbox, vault_a, vault_b, tmp_path):
+    import zipfile
+    tag = sandbox.replace("/", "")[-6:]
+    left_only, right_only = f"e{tag}-only-a", f"e{tag}-only-b"
+    vault_a.c.put(f"sys/policies/acl/{left_only}", json={"policy": 'path "app-config/data/dev/*" { capabilities = ["read"] }'}).raise_for_status()
+    vault_b.c.put(f"sys/policies/acl/{right_only}", json={"policy": 'path "app-config/data/dev/*" { capabilities = ["read"] }'}).raise_for_status()
+    try:
+        sign_in_userpass(page, "left", "alice", vault="Vault A")
+        sign_in_userpass(page, "right", "alice", vault="Vault B")
+        page.get_by_role("tab", name="Policies", exact=True).click()
+        page.get_by_role("tab", name="Compare across Vaults").first.click()
+        page.get_by_role("button", name="Compare policies").click()
+        page.get_by_role("button", name="Download as HCL and script…").click()
+        dialog = page.get_by_role("dialog", name="Download as HCL and script")
+        expect(dialog.get_by_label("With auth roles")).to_be_checked()
+        expect(dialog.get_by_label("Include deletes")).not_to_be_checked()
+        dialog.get_by_label("Include deletes").check()
+        with page.expect_download() as dl:
+            dialog.get_by_role("button", name="Download zip").click()
+        path = tmp_path / "p.zip"
+        dl.value.save_as(path)
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            script = z.read("apply.sh").decode()
+        assert "apply.sh" in names and f"policies/{left_only}.hcl" in names
+        assert f"delete_policy '{right_only}'" in script
+    finally:
+        vault_a.c.delete(f"sys/policies/acl/{left_only}")
+        vault_b.c.delete(f"sys/policies/acl/{right_only}")
+
+
+def test_download_dialog_guards_what_it_would_delete(page, sandbox):
+    sign_in_userpass(page, "left", "alice", vault="Vault A")
+    sign_in_userpass(page, "right", "alice", vault="Vault A")
+    page.get_by_role("tab", name="Policies", exact=True).click()
+    page.get_by_role("tab", name="Compare across Vaults").first.click()
+    page.get_by_role("button", name="Compare policies").click()
+    expect(page.get_by_text("No differences: the policies match.")).to_be_visible()
+    # Roles may differ when policies don't: the download is offered whenever there's a comparison
+    page.route("**/api/roles/mounts**", lambda r: r.fulfill(status=500, json={"detail": {"message": "boom"}}))
+    page.get_by_role("button", name="Download as HCL and script…").click()
+    dialog = page.get_by_role("dialog", name="Download as HCL and script")
+    expect(dialog.get_by_role("alert")).to_contain_text("Couldn’t read the auth mounts")
+    expect(dialog.get_by_role("button", name="Download zip")).to_be_disabled()
+    dialog.get_by_label("With auth roles").uncheck()
+    expect(dialog.get_by_role("button", name="Download zip")).to_be_enabled()
+    dialog.get_by_role("button", name="Cancel").click()
+
+    page.unroute("**/api/roles/mounts**")
+    page.get_by_role("button", name="Download as HCL and script…").click()
+    dialog = page.get_by_role("dialog", name="Download as HCL and script")
+    jwt, oidc = dialog.get_by_label("Target for auth/jwt"), dialog.get_by_label("Target for auth/oidc")
+    expect(jwt).to_have_value("jwt")
+    expect(jwt.locator("option")).to_have_text(["auth/jwt", "— skip —"])  # auth/oidc takes auth/oidc's roles
+    oidc.select_option("")
+    expect(jwt.locator("option")).to_have_text(["auth/jwt", "auth/oidc", "— skip —"])
+    jwt.select_option("oidc")
+    expect(oidc.locator("option")).to_have_text(["auth/jwt", "— skip —"])
+
+
+def test_download_uses_the_profile_that_was_compared(page, sandbox, vault_a, vault_b, tmp_path):
+    import zipfile
+    tag = sandbox.replace("/", "")[-6:]
+    dev, prod = f"e{tag}-pay-dev", f"e{tag}-pay-prod"
+    vault_a.c.put(f"sys/policies/acl/{dev}", json={"policy": 'path "app-config/data/dev/*" { capabilities = ["read"] }'}).raise_for_status()
+    vault_b.c.put(f"sys/policies/acl/{prod}", json={"policy": 'path "app-config/data/prod/*" { capabilities = ["read"] }'}).raise_for_status()
+    try:
+        sign_in_userpass(page, "left", "alice", vault="Vault A")
+        sign_in_userpass(page, "right", "alice", vault="Vault B")
+        page.get_by_role("tab", name="Policies", exact=True).click()
+        page.get_by_role("tab", name="Compare across Vaults").first.click()
+        page.get_by_role("button", name="Compare policies").click()
+        # A mapping added after comparing isn't what the counts in the dialog describe: it isn't sent
+        page.get_by_role("button", name="New profile…").click()
+        page.get_by_role("button", name="＋ Add mapping").click()
+        page.get_by_label("Mapping 1 left").fill(f"e{tag}-*-dev")
+        page.get_by_label("Mapping 1 right").fill(f"e{tag}-*-prod")
+        page.get_by_role("button", name="Download as HCL and script…").click()
+        dialog = page.get_by_role("dialog", name="Download as HCL and script")
+        dialog.get_by_label("With auth roles").uncheck()
+        dialog.get_by_label("Include deletes").check()
+        with page.expect_download() as dl:
+            dialog.get_by_role("button", name="Download zip").click()
+        path = tmp_path / "p.zip"
+        dl.value.save_as(path)
+        with zipfile.ZipFile(path) as z:
+            names, script = z.namelist(), z.read("apply.sh").decode()
+        assert f"policies/{dev}.hcl" in names and f"delete_policy '{prod}'" in script
+    finally:
+        vault_a.c.delete(f"sys/policies/acl/{dev}")
+        vault_b.c.delete(f"sys/policies/acl/{prod}")

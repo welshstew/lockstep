@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import access, analyze, auth, authusers, configcopy, browse, compare, connections, destroy, expiry, database, exports, identity, leases, matrix, pki, planreview, plans, policies, roles, sync, transit, trypolicy, undo, vaultconfig, vaultexports
+from .api import access, analyze, auth, authusers, configcopy, browse, compare, connections, destroy, expiry, database, exports, identity, leases, matrix, pki, planreview, plans, policies, roles, promotion, sync, transit, trypolicy, undo, vaultconfig, vaultexports
 from . import logs, metrics, plansign
 from .config import Settings, get_settings
 from .ratelimit import RateLimiter, retry_after
@@ -222,6 +222,7 @@ def create_app() -> FastAPI:
     app.include_router(destroy.router)
     app.include_router(planreview.router)
     app.include_router(policies.router)
+    app.include_router(promotion.router)
     app.include_router(browse.router)
     app.include_router(roles.router)
     app.include_router(access.router)

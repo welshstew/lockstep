@@ -166,7 +166,7 @@ if sys.argv[1] in ("read", "write"):  # vault read PATH / vault write PATH @file
         if sys.argv[1] == "read":
             urllib.request.urlopen(urllib.request.Request(url, headers=hdr))
         else:
-            body = open(sys.argv[3][1:]).read().encode()
+            body = (sys.stdin.read() if sys.argv[3] == "-" else open(sys.argv[3][1:]).read()).encode()
             urllib.request.urlopen(urllib.request.Request(url, data=body, headers=hdr, method="POST"))
     except urllib.error.HTTPError:
         sys.exit(2)
@@ -186,12 +186,12 @@ else:
 
 
 DIFF_SHIM = """#!{python}
-# A stand-in for diff(1), for images without diffutils: -q, -u and --label
+# A stand-in for diff(1), for images without diffutils: -q, -u and -L
 import difflib, sys
 args, labels, files, quiet = sys.argv[1:], [], [], False
 while args:
     a = args.pop(0)
-    if a == "--label":
+    if a in ("-L", "--label"):
         labels.append(args.pop(0))
     elif a == "-q":
         quiet = True
@@ -232,7 +232,7 @@ def test_apply_script_runs_against_vault(client, vaults, tmp_path):
         dry = subprocess.run(["bash", str(tmp_path / "b" / "apply.sh"), "--dry-run"], env=env, capture_output=True, text=True)
         assert dry.returncode == 0, dry.stderr
         assert "new      lockstep-bundle-new" in dry.stdout and "same     lockstep-bundle-same" in dry.stdout
-        assert "Dry run: 1 policy would be written" in dry.stdout
+        assert "Dry run: 1 to write, 0 roles, 0 deletes" in dry.stdout
         assert v.get("sys/policies/acl/lockstep-bundle-new").status_code == 404
         subprocess.run(["bash", str(tmp_path / "b" / "apply.sh")], env=env, check=True, capture_output=True)
         assert 'path "x"' in v.get("sys/policies/acl/lockstep-bundle-new").json()["data"]["policy"]

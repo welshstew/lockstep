@@ -158,8 +158,31 @@ def add_parsers(sub) -> None:
                                     "apply.sh (vault CLI, with --dry-run), and optionally Terraform or OpenTofu with "
                                     "the hashicorp/vault provider pinned. Each policy is named after its file. "
                                     "No Vault connection needed.")
-    x.add_argument("files", nargs="+", metavar="FILE", help="policy files (HCL or JSON)")
+    x.add_argument("files", nargs="*", metavar="FILE",
+                   help="policy files (HCL or JSON); with none, every policy and role on the Vault is read")
     _bundle_args(x, required=True)
+    add_side_args(x, "vault", locations=False)
+    add_tls_args(x)
+
+    m = psub.add_parser("promote", help="a script that makes the right Vault's policies and roles match the left's",
+                        description="Compare two Vaults' policies and auth roles (as `policy compare` does) and "
+                                    "bundle what differs: policies/*.hcl and apply.sh, for an admin to review and "
+                                    "run against the right Vault. --bundle - writes the zip to standard output. "
+                                    "Exit codes: 0 written, 3 nothing to promote, 2 error.")
+    m.add_argument("--bundle", metavar="ZIP", required=True, help="write the zip here (- for standard output)")
+    m.add_argument("--deletes", action="store_true", help="also delete what only the right Vault has")
+    m.add_argument("--no-roles", action="store_true", help="policies only, no auth roles")
+    m.add_argument("--map-mount", action="append", default=[], metavar="SRC=DST",
+                   help="promote roles of auth mount SRC to mount DST on the right; repeatable")
+    m.add_argument("--profile", metavar="FILE|NAME", help="a policy profile, as for `policy compare`")
+    m.add_argument("--profile-name", metavar="NAME", help="which profile, when the file holds several")
+    m.add_argument("--map", action="append", default=[], metavar="LEFT=RIGHT",
+                   help="pair names, with * patterns (e.g. '*-dev=*-prod'); repeatable, added to the profile")
+    m.add_argument("--rewrite", action="append", default=[], metavar="FIND=REPLACE",
+                   help="rewrite the left policies' paths before comparing; repeatable")
+    for which in SIDES:
+        add_side_args(m, which, locations=False)
+    add_tls_args(m)
 
 
 def _bundle_args(p, required: bool = False) -> None:
@@ -188,7 +211,9 @@ async def run(args) -> int:
     if args.policy_command == "suggest":
         return await run_suggest_cli(args)
     if args.policy_command == "export":
-        return run_export_cli(args)
+        return await run_export_vault_cli(args) if not args.files else run_export_cli(args)
+    if args.policy_command == "promote":
+        return await run_promote_cli(args)
     if args.policy_command == "review":
         return await run_review_cli(args)
     if args.policy_command != "explain":
@@ -626,4 +651,94 @@ def run_export_cli(args) -> int:
         except ValidationError as e:
             raise CliError(f"{f}: the file name isn't a valid policy name ({e.errors()[0]['msg']})") from e
     _write_bundle(args, policies)
+    return 0
+
+
+def _write_zip(args, data: bytes) -> None:
+    if args.bundle == "-":
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        return
+    try:
+        Path(args.bundle).expanduser().write_bytes(data)
+    except OSError as e:
+        raise CliError(f"can't write {args.bundle}: {e.strerror or e}") from e
+
+
+def _check_bundle_out(args) -> None:
+    if args.bundle == "-" and sys.stdout.isatty():
+        raise CliError("--bundle - writes a zip: send it to a file or a pipe")
+
+
+def _emit_plan(args, plan, source, target=None) -> None:
+    from ..api.promotion import bundle_of
+    from .transfer import _ver
+    data = bundle_of(plan, _ver(), source, target)
+    _write_zip(args, data)
+    nd = len(plan.deletes.policies) + len(plan.deletes.roles)
+    print(f"Wrote {len(plan.policies)} polic{'y' if len(plan.policies) == 1 else 'ies'}, "
+          f"{len(plan.roles)} role{'' if len(plan.roles) == 1 else 's'}, "
+          f"{nd} delete{'' if nd == 1 else 's'} to {'standard output' if args.bundle == '-' else args.bundle}.",
+          file=sys.stderr)
+    for n in plan.notes:
+        print(n, file=sys.stderr)
+
+
+async def run_export_vault_cli(args) -> int:
+    from ..api.promotion import read_export
+    from ..codify import CodifyError
+    from .connect import resolve_targets
+    if args.tf_tool:
+        raise CliError("--terraform and --opentofu need policy files: they aren't added when reading a Vault.")
+    _check_bundle_out(args)
+    settings = cli_settings(args)
+    t = resolve_targets(args, sides=("vault",))["vault"]
+    conn = await connect(t, settings, default_name(t.addr))
+    try:
+        async with client_for(conn, settings) as v:
+            plan = await read_export(v)
+    except CodifyError as e:
+        raise CliError(str(e)) from e
+    except VaultError as e:
+        raise CliError(f"Vault: {e}") from e
+    finally:
+        await revoke(conn, settings)
+    if plan.empty:
+        print("Nothing to export.", file=sys.stderr)
+        return 3
+    _emit_plan(args, plan, conn)
+    return 0
+
+
+async def run_promote_cli(args) -> int:
+    from ..api.promotion import read_promotion
+    from ..codify import CodifyError
+    from .connect import resolve_targets
+    mounts = {}
+    for m in args.map_mount:
+        src, sep, dst = m.partition("=")
+        if not sep or not src.strip("/") or not dst.strip("/"):
+            raise CliError(f"--map-mount needs SRC=DST, got {m!r}")
+        mounts[src.strip("/")] = dst.strip("/")
+    _check_bundle_out(args)
+    settings = cli_settings(args)
+    profile = load_profile(args, settings)
+    targets = resolve_targets(args)
+    lconn, rconn = await connect_both(targets, settings, {w: default_name(targets[w].addr) for w in SIDES})
+    try:
+        async with client_for(lconn, settings) as lv, client_for(rconn, settings) as rv:
+            plan = await read_promotion(lv, rv, profile, roles=not args.no_roles, mounts=mounts,
+                                        deletes=args.deletes)
+    except CodifyError as e:
+        raise CliError(str(e)) from e
+    except VaultError as e:
+        raise CliError(f"Vault: {e}") from e
+    finally:
+        await asyncio.gather(revoke(lconn, settings), revoke(rconn, settings))
+    if plan.empty:
+        print("Nothing to promote.", file=sys.stderr)
+        for n in plan.notes:
+            print(n, file=sys.stderr)
+        return 3
+    _emit_plan(args, plan, lconn, rconn)
     return 0

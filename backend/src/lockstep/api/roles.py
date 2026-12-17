@@ -67,14 +67,21 @@ async def auth_mounts(v: VaultClient) -> list[dict]:
     return out
 
 
-async def read_roles(v: VaultClient, mount: str) -> tuple[dict[str, dict], dict[str, str]]:
-    """name -> raw role, and name -> error for roles that couldn't be read."""
+class TooManyRoles(Exception):
+    """A mount lists more roles than Lockstep reads (MAX_ROLES)."""
+
+
+async def read_roles(v: VaultClient, mount: str, *, whole: bool = False) -> tuple[dict[str, dict], dict[str, str]]:
+    """name -> raw role, and name -> error for roles that couldn't be read. The first MAX_ROLES only;
+    with `whole`, TooManyRoles instead when there are more (when a missing role would mean a delete)."""
     try:
         names = ((await v.request("LIST", f"auth/{mount}/role")).get("data") or {}).get("keys") or []
     except VaultError as e:
         if e.status == 404:
             return {}, {}
         raise
+    if whole and len(names) > MAX_ROLES:
+        raise TooManyRoles(f"auth/{mount} lists {len(names)} roles, more than the {MAX_ROLES} Lockstep reads at once")
     sem = asyncio.Semaphore(16)
     roles: dict[str, dict] = {}
     errors: dict[str, str] = {}

@@ -186,6 +186,30 @@ async function content(loc: Locator, opts: AnalyzeOptions, nodeId: string) {
   };
 }
 
+/** Save a blob as a file through a temporary link. */
+export function download(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** POST and take a zip back: the blob and the file name the server chose. */
+async function zipPost(url: string, body: unknown): Promise<{ blob: Blob; name: string }> {
+  const res = await fetch(url, {
+    method: "POST", credentials: "same-origin",
+    headers: { "X-Requested-With": "lockstep", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const b = await parseJson(res).catch(() => null);
+    const d = b?.detail;
+    throw new ApiError(res.status, typeof d?.message === "string" ? d.message : Array.isArray(d) ? d.map((x: { msg: string }) => x.msg).join("; ") : res.statusText);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "lockstep-policies.zip";
+  return { blob: await res.blob(), name };
+}
+
 export const api = {
   loginMethods: (target: { preset_id?: number; url?: string; namespace?: string }) =>
     call<{ methods: { path: string; type: string; description: string }[] }>("POST", "/api/auth/methods", target),
@@ -264,21 +288,13 @@ export const api = {
     call<{ hcl: string; findings: import("./types").PolicyFinding[] }>("POST", "/api/policies/build", { mount, name, rules }),
   suggestPolicies: (connId: string, mount: string, prefix: string, pattern: string | null) =>
     call<SuggestResult>("POST", "/api/policies/suggest", { conn_id: connId, mount, prefix, ...(pattern ? { pattern } : {}) }),
-  policyBundle: async (policies: { name: string; text: string }[], terraform: TerraformOptions | null, connId: string | null,
-                       roles: RoleDraft[] = []) => {
-    const res = await fetch("/api/policies/bundle", {
-      method: "POST", credentials: "same-origin",
-      headers: { "X-Requested-With": "lockstep", "Content-Type": "application/json" },
-      body: JSON.stringify({ policies, roles, ...(terraform ? { terraform } : {}), ...(connId ? { conn_id: connId } : {}) }),
-    });
-    if (!res.ok) {
-      const body = await parseJson(res).catch(() => null);
-      const d = body?.detail;
-      throw new ApiError(res.status, typeof d?.message === "string" ? d.message : Array.isArray(d) ? d.map((x: { msg: string }) => x.msg).join("; ") : res.statusText);
-    }
-    const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "lockstep-policies.zip";
-    return { blob: await res.blob(), name };
-  },
+  policyBundle: (policies: { name: string; text: string }[], terraform: TerraformOptions | null, connId: string | null,
+                 roles: RoleDraft[] = []) =>
+    zipPost("/api/policies/bundle", { policies, roles, ...(terraform ? { terraform } : {}), ...(connId ? { conn_id: connId } : {}) }),
+  policyExportScript: (connId: string) => zipPost("/api/policies/export-script", { conn_id: connId }),
+  policyPromote: (body: { left: string; right: string; profile: PolicyProfile | null; roles: boolean;
+                          mounts: Record<string, string>; deletes: boolean }) =>
+    zipPost("/api/policies/promote", body),
   policyPatterns: () => call<{ name: string; yaml: string }[]>("GET", "/api/policies/patterns"),
   accessPreview: (body: AccessChanges) => call<AccessItem[]>("POST", "/api/access/preview", body),
   accessApply: (body: AccessChanges, expected: Record<string, string | null>) =>

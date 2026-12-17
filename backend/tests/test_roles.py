@@ -158,8 +158,8 @@ def test_bundle_with_roles(client, k8s, tmp_path):
                                                   "terraform": {"tool": "terraform", "provider": "~> 5.0", "layout": "single", "imports": True}})
     assert r.status_code == 200, r.text
     z = zipfile.ZipFile(io.BytesIO(r.content))
-    assert json.loads(z.read(f"roles/{mount}/payments-dev.json"))["token_ttl"] == 7200
-    assert "vault write \"auth/$mount/role/$name\"" in z.read("apply.sh").decode()
+    sh = z.read("apply.sh").decode()
+    assert f"role 'auth/{mount}/role/payments-dev'" in sh and '"token_ttl": 7200' in sh
     tf = z.read("terraform/roles.tf").decode()
     assert 'resource "vault_kubernetes_auth_backend_role"' in tf and 'resource "vault_jwt_auth_backend_role"' in tf
     assert '"project_path" = "g/app"' in tf

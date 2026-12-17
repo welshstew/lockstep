@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, download } from "../api";
 import type { ExplainResult, PolicyCan, PolicyDraft, PolicyFinding, PolicyProfile, SuggestResult, TerraformOptions } from "../types";
 import type { ScanTarget } from "./ExpiryView";
 import { AccessApply } from "./AccessApply";
@@ -26,13 +26,6 @@ function load<T>(key: string, fallback: T): T {
 }
 function save(key: string, v: unknown) {
   try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* ignore */ }
-}
-
-function download(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** Build policies from plain rules, get suggestions from the layout, and export them for an admin. */

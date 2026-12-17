@@ -117,6 +117,19 @@ def test_system_settings_and_audit_warning(page, sandbox, vault_a, vault_b):
         vault_b.c.delete(f"sys/policies/password/e2e-pp-{tag}")
 
 
+def test_download_policies_and_roles_as_hcl_and_script(page, sandbox, tmp_path):
+    sign_in_userpass(page, "left", "alice", vault="Vault A")
+    page.get_by_role("tab", name="Configuration").click()
+    panel = page.get_by_role("region", name="Download as OpenTofu")
+    panel.get_by_role("button", name="Download as OpenTofu").click()
+    with page.expect_download() as d:
+        panel.get_by_role("button", name="Download policies and roles as HCL and script").click()
+    d.value.save_as(tmp_path / "x.zip")
+    with zipfile.ZipFile(tmp_path / "x.zip") as z:
+        names = z.namelist()
+    assert "apply.sh" in names and "policies/lockstep-limited.hcl" in names
+
+
 def test_download_as_opentofu(page, sandbox, vault_a, tmp_path):
     tag = f"e2e-tofu-{sandbox.replace('/', '')[-6:]}"
     vault_a.c.post(f"sys/mounts/{tag}", json={"type": "kv", "options": {"version": "2"}}).raise_for_status()

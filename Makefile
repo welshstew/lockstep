@@ -1,4 +1,4 @@
-.PHONY: up up-k8s down test test-k8s test-openbao test-enterprise codify-check e2e chart-check helm-test screenshots explainer scan scan-clean bump-base-images pin-scanner-images
+.PHONY: up up-k8s down test test-k8s test-openbao test-enterprise codify-check script-check e2e chart-check helm-test screenshots explainer scan scan-clean bump-base-images pin-scanner-images
 
 up:            ## start the local stack
 	podman compose up --build -d
@@ -19,6 +19,10 @@ test-k8s:      ## tests including real Kubernetes auth logins (starts k3s if nee
 codify-check:  ## what `config codify` writes must plan with nothing to change (real OpenTofu, real Vaults)
 	podman compose up --build -d
 	./scripts/codify-check.sh
+
+script-check:  ## the apply.sh `policy export` / `promote` write, run with the real vault CLI, must leave nothing to promote
+	podman compose up --build -d
+	./scripts/script-check.sh
 
 e2e:           ## browser end-to-end tests (Playwright) -> reports/e2e (junit + failure screenshots)
 	podman compose up --build -d

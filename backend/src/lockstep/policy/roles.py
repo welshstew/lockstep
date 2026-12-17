@@ -103,6 +103,14 @@ def normalise(kind: Kind, role: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def full_body(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
+    """The normalised role with every field of its kind present, defaults included, keys sorted.
+    Writing all fields means a replaced role can't keep a stale value Vault would otherwise leave."""
+    out = {k: (list(d) if isinstance(d, list) else dict(d) if isinstance(d, dict) else d) for k, d in FIELDS[kind].items()}
+    out.update(normalise(kind, body))
+    return dict(sorted(out.items()))
+
+
 def policies_of(role: dict[str, Any]) -> list[str]:
     """The policies a login with this role gets (default included unless turned off)."""
     pols = list(role.get("token_policies") or [])
@@ -276,10 +284,13 @@ TF_RESOURCE = {"kubernetes": "vault_kubernetes_auth_backend_role", "jwt": "vault
                "approle": "vault_approle_auth_backend_role"}
 
 
+ROLE_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+
+
 class RoleSpec(BaseModel):
     kind: Kind
     mount: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
-    name: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    name: str = Field(min_length=1, max_length=128, pattern=ROLE_NAME)
     body: dict[str, Any]
 
 

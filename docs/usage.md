@@ -671,7 +671,7 @@ On the command line: [`lockstep policy suggest` and `lockstep policy export`](cl
   - people in an identity-provider group (OIDC);
   - a CI pipeline or app with AppRole.
 
-  You fill in a form, and the findings and the JSON update as you type. **Download for an admin…** adds your roles (and, if you like, your policies) to the same zip as policies: `roles/<mount>/<name>.json`, written by `apply.sh` after the policies, and `vault_kubernetes_auth_backend_role` / `vault_jwt_auth_backend_role` resources with `import` blocks when Terraform or OpenTofu is chosen.
+  You fill in a form, and the findings and the JSON update as you type. **Download for an admin…** adds your roles (and, if you like, your policies) to the same zip as policies, as `vault write` lines in `apply.sh` after the policies, and `vault_kubernetes_auth_backend_role` / `vault_jwt_auth_backend_role` resources with `import` blocks when Terraform or OpenTofu is chosen.
 
 Reading roles needs `list` and `read` on `auth/<mount>/role`. Nothing here writes to Vault.
 
@@ -745,6 +745,18 @@ A **policy profile** lines the two Vaults up when names or paths differ between 
 
 Comparing needs `list` on `sys/policies/acl` and `read` on each policy, on both Vaults. What your sign-ins can't see is listed under **missing rights**. On the command line: [`lockstep policy compare`](cli.md#policies).
 
+### Download the differences as HCL and a script
+
+After a comparison, **Download as HCL and script…** turns what differs into a zip you can review and run against the right Vault: one `.hcl` file per policy, `apply.sh`, and a README. The left Vault is the source and the right the target; nothing is written to either now.
+
+- **With auth roles:** includes Kubernetes, JWT/OIDC and AppRole roles. Each auth mount on the left gets a choice of mount on the right (the one with the same path to start with); **— skip —** leaves that mount's roles out. A right mount another left mount already goes to isn't offered. **Download zip** waits for both lists of mounts; if they can't be read, untick **With auth roles** to download the policies alone.
+- **Include deletes:** off by default. On, `apply.sh` also deletes the policies and roles only the right Vault has, and the README lists them by name.
+- A policy mapped by a profile is written under the right Vault's name, and its path rewrites are applied. A role that couldn't be read on either side is neither written nor deleted, and the README says so.
+
+The zip follows the comparison on screen: it uses the profile you compared with, even if you've edited it since. The button is there after any comparison, since roles can differ when policies don't.
+
+`apply.sh` is plain `sh` and needs only the `vault` CLI. `sh apply.sh --dry-run` shows what would change and writes nothing; warnings (a role left naming a policy the target won't have) are printed first. The README says which `VAULT_NAMESPACE` to run it with. On the command line: [`lockstep policy promote`](cli.md#policies-and-roles-as-hcl-and-a-script).
+
 ## 8. Configuration
 
 The **Configuration** tab compares the two Vaults' setup, read-only:
@@ -789,6 +801,8 @@ Not copied: database connections and static roles, GCP rolesets and accounts, LD
 Write one with **New profile…**, which keeps it in this browser, or share them from the server with `LOCKSTEP_CONFIG_PROFILES` (chart value `configProfiles`). Paired rows show both paths (`kv-dev/ ⇄ kv-prod/`).
 
 **Download as OpenTofu** turns one Vault's structure into OpenTofu or Terraform (1.11 or newer), to bring a Vault set up by hand under it. Pick the Vault, what to include and what to leave out. The zip holds resources and `import` blocks: the first `tofu plan` imports everything and changes nothing, and the `README.md` in it says how to check that. Nothing is written to Vault, and secrets aren't included. On Vault Enterprise or OpenBao, **Include child namespaces** adds every namespace below the one the side is in, each in its own folder with its own state; leave one out with `sys/namespaces/<path>`. [What it covers](cli.md#a-vaults-configuration-as-opentofu).
+
+Where OpenTofu isn't an option, **Download policies and roles as HCL and script** next to it makes a zip of every policy (not `root`, `default` or `default-ceiling`) as `.hcl` files, every Kubernetes, JWT/OIDC and AppRole role, and an `apply.sh` that writes them with the `vault` CLI. A role naming a policy the zip doesn't hold gets a warning in the README and the dry run. [More](cli.md#policies-and-roles-as-hcl-and-a-script).
 
 It needs `read` on `sys/mounts` and `sys/auth` (and on `auth/<path>/config` for the configuration, and `list`/`read` on the engines' roles and keys). Without them, Lockstep uses the mount list your token can see and says what's missing. In CI: [`lockstep config compare`](cli.md#configuration).
 

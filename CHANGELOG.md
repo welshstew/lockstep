@@ -5,6 +5,23 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+Policies and Kubernetes, JWT/OIDC and AppRole roles can now be downloaded as plain `.hcl` files and one `apply.sh`, for places that can't run OpenTofu: a whole Vault, or the differences between two Vaults to promote, with deletes if you ask for them.
+
+**Upgrading from 1.5:** a policy bundle (**Download for an admin…**, `lockstep policy export --bundle`) no longer has `roles/<mount>/<name>.json` files: roles are `vault write` lines in `apply.sh`. If you apply bundles with your own tooling that reads those files, switch to running `apply.sh` (`--dry-run` first).
+
+### Added
+- **Policies and roles as HCL and a script:** for places that can't run OpenTofu. **Config → Download as OpenTofu → Download policies and roles as HCL and script** and `lockstep policy export --bundle` (with no files) write every policy as `.hcl` and every Kubernetes, JWT/OIDC and AppRole role, with an `apply.sh` that writes them with the `vault` CLI. `apply.sh` is POSIX `sh`; `--dry-run` writes nothing.
+- **Promote the differences between two Vaults:** **Policies → Compare → Download as HCL and script…** and `lockstep policy promote --bundle` make a zip that brings the right Vault's policies and roles in line with the left's, with the profile's name mappings and path rewrites applied, auth mounts paired or mapped (`--map-mount`), and **Include deletes** (`--deletes`) off unless asked. See [the CLI](docs/cli.md#policies-and-roles-as-hcl-and-a-script).
+- `make script-check` runs the script against real Vaults with the `vault` CLI; CI runs it.
+
+### Changed
+- **Roles in a bundle are lines in `apply.sh`:** the policy builder's **Download for an admin…** no longer writes `roles/<mount>/<name>.json`. `apply.sh` writes each role with `vault write`, with every field, defaults included.
+
+### Security
+- **Base images:** the latest Red Hat Hardened Image builds, with the glibc fix (CVE-2026-146838).
+
 ## [1.5.0] - 2026-12-14
 
 Download as OpenTofu can now take in the namespaces below the one you're in, each in a folder of its own.

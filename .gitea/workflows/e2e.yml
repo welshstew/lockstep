@@ -33,6 +33,9 @@ jobs:
       - name: Check that codify is exact
         run: ./scripts/codify-check.sh
 
+      - name: Check that the policy script applies
+        run: ./scripts/script-check.sh
+
       - name: Run browser tests
         run: |
           $COMPOSE --profile e2e build e2e

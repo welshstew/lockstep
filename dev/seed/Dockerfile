@@ -1,10 +1,10 @@
 # Dev-only seed job, on the same Red Hat Hardened Images as the app.
-ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:6c53e29a9b016909addf4017c933241c7238bfd848a2aa2aa814dbacf9fa39b5
-ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:39d1850e9da96f9bd47a9389748dac6b189ac7f46d81f66bb278108e29ab1cf1
+ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:b2e7c52d6914b41a39e38666687c3cc91dbf962f13e75f798e6d95ac302d1c5f
+ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:582faaa33278353a411a5123f77ae9324cda84333b1073f8de5e72a2f9ec54cd
 
 ARG TOFU=ghcr.io/opentofu/opentofu:1.13.10-minimal@sha256:5c6cef27227e50060139fec7122c83d14088b5dd2677162545f0e699e1f6196c
 
-ARG JDK_BUILDER=registry.access.redhat.com/hi/openjdk:21-builder@sha256:223e4585066cc258b876cb5dc3e3d134528fef43a36cb3868f413e1916b77d0b
+ARG JDK_BUILDER=registry.access.redhat.com/hi/openjdk:21-builder@sha256:5d1f278356ba507743da7a8ae01b9e0a136bd342f2561d93d4ca3452402f17f1
 
 # Real Java keystores made by keytool, so the JKS/JCEKS reader is tested against genuine files.
 FROM ${JDK_BUILDER} AS keystores
@@ -41,7 +41,7 @@ FROM ${PY_RUNTIME}
 COPY --from=build /opt/venv /opt/venv
 COPY --from=tofu /usr/local/bin/tofu /usr/local/bin/tofu
 COPY --from=build /opt/tofu/providers /opt/tofu/providers
-COPY seed.py seed_k8s.py codify_check.py /seed/
+COPY seed.py seed_k8s.py codify_check.py script_check.py /seed/
 COPY tofu /seed/tofu
 COPY --from=keystores /ks/app.jks /ks/app.jceks /ks/trust.jks /seed/fixtures/
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 TF_CLI_CONFIG_FILE=/seed/tofu/tofurc TF_IN_AUTOMATION=1

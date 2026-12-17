@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, download as saveBlob, type ApiError } from "../api";
 import type { CodifyResult } from "../types";
 import type { CompareSides } from "./PolicyCompare";
 
@@ -26,6 +26,7 @@ export function Codify({ sides }: { sides: CompareSides }) {
   const [ignore, setIgnore] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scriptBusy, setScriptBusy] = useState(false);
   const [done, setDone] = useState<{ result: CodifyResult; label: string } | null>(null);
   const [children, setChildren] = useState(false);  // whether the chosen Vault has namespaces below this one
   const [withChildren, setWithChildren] = useState(false);
@@ -50,6 +51,15 @@ export function Codify({ sides }: { sides: CompareSides }) {
       if (result.zip) save(result.zip, `${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "vault"}-opentofu.zip`);
       setDone({ result, label });
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  async function downloadScript() {
+    setScriptBusy(true); setError(null);
+    try {
+      const { blob, name } = await api.policyExportScript(sides[from]!.conn_id);
+      saveBlob(blob, name);
+    } catch (e) {
+      setError((e as ApiError).status === 409 ? "Nothing to download: no policies or roles to export." : (e as Error).message);
+    } finally { setScriptBusy(false); }
   }
   const counts = done ? COUNTED.filter(([k]) => done.result.counts[k]).map(([k, l]) => `${l}: ${done.result.counts[k]}`) : [];
   return (
@@ -80,7 +90,10 @@ export function Codify({ sides }: { sides: CompareSides }) {
             <textarea className="mono" rows={3} aria-label="Objects to leave out" placeholder={"pki-dev\nauth/jwt/role/ci-*\npolicy:test-*"} value={ignore}
                       onChange={(e) => setIgnore(e.target.value)} /></label>
           <div className="field-row"><button type="button" className="btn primary" onClick={download} disabled={busy || !kinds.size}>
-            {busy && <span className="spinner" />} Download</button></div>
+            {busy && <span className="spinner" />} Download</button>
+            <button type="button" className="btn" onClick={downloadScript} disabled={scriptBusy}
+                    title="A zip with one .hcl file per policy and apply.sh, which writes the policies and auth roles with the vault CLI">
+              {scriptBusy && <span className="spinner" />} Download policies and roles as HCL and script</button></div>
           {error && <div className="notice error" role="alert">{error}</div>}
           {done && (done.result.zip ? (
             <div className="notice info" role="status">Downloaded from {done.label}. {counts.join(", ")}. <span className="mono">README.md</span> in it says how to check the plan

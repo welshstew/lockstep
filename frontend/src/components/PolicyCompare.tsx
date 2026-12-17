@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
-import type { AccessCompareResult, PolicyCompareResult, PolicyPair, PolicyPairStatus, PolicyProfile } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, download, type ApiError } from "../api";
+import type { AccessCompareResult, AuthMount, PolicyCompareResult, PolicyPair, PolicyPairStatus, PolicyProfile } from "../types";
 import { AccessApply } from "./AccessApply";
 import type { ScanTarget } from "./ExpiryView";
 
@@ -39,14 +39,17 @@ export function PolicyCompare({ sides, targets, canApply = false }: { sides: Com
   const [chosen, setChosen] = useState("");
   const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<PolicyCompareResult | null>(null);
+  const [compared, setCompared] = useState<PolicyProfile | null>(null);  // the profile `result` was compared with
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("changes");
   const [query, setQuery] = useState("");
+  const [promoting, setPromoting] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
 
   useEffect(() => { api.policyProfiles().then(setShared).catch(() => setShared([])); }, []);
   useEffect(() => { setResult(null); }, [sides.left?.conn_id, sides.right?.conn_id]);
+  useEffect(() => { if (!result) setPromoting(false); }, [result]);
 
   const choose = (key: string) => {
     setChosen(key);
@@ -62,10 +65,11 @@ export function PolicyCompare({ sides, targets, canApply = false }: { sides: Com
     setBusy(true);
     setError(null);
     try {
-      setResult(await api.comparePolicies(sides.left.conn_id, sides.right.conn_id,
-        active ? { ...profile, name: profile.name || "unsaved",
-                   mappings: profile.mappings.filter((m) => m.left && m.right),
-                   rewrites: profile.rewrites.filter((r) => r.find) } : null));
+      const sent = active ? { ...profile, name: profile.name || "unsaved",
+                              mappings: profile.mappings.filter((m) => m.left && m.right),
+                              rewrites: profile.rewrites.filter((r) => r.find) } : null;
+      setResult(await api.comparePolicies(sides.left.conn_id, sides.right.conn_id, sent));
+      setCompared(sent);
       setOpen(new Set());
     } catch (e) {
       setError((e as Error).message);
@@ -229,7 +233,11 @@ export function PolicyCompare({ sides, targets, canApply = false }: { sides: Com
               ))}
             </div>
             <input type="search" className="search" placeholder="Filter by name…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <button type="button" className="btn small" onClick={() => setPromoting(true)}>Download as HCL and script…</button>
           </div>
+          {promoting && (
+            <PromoteDialog sides={sides} profile={compared} rightOnly={result.summary.right_only} onClose={() => setPromoting(false)} />
+          )}
 
           <div className="card">
             {shown.length === 0 && <div className="empty">{filter === "changes" ? "No differences: the policies match." : "Nothing matches this filter."}</div>}
@@ -241,6 +249,90 @@ export function PolicyCompare({ sides, targets, canApply = false }: { sides: Com
         </>
       )}
     </div>
+  );
+}
+
+/** The differences, left to right, as HCL files and a script that applies them. Nothing is written to either Vault. */
+function PromoteDialog({ sides, profile, rightOnly, onClose }: {
+  sides: CompareSides; profile: PolicyProfile | null; rightOnly: number; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [roles, setRoles] = useState(true);
+  const [deletes, setDeletes] = useState(false);
+  const [from, setFrom] = useState<AuthMount[]>([]);
+  const [to, setTo] = useState<AuthMount[]>([]);
+  const [loaded, setLoaded] = useState(false);  // both mount lists: the server pairs mounts by path without them
+  const [mountError, setMountError] = useState<string | null>(null);
+  const [pick, setPick] = useState<Record<string, string>>({});  // source mount -> target mount; "" skips it
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => { ref.current?.showModal(); }, []);
+  useEffect(() => {
+    let live = true;
+    Promise.all([api.roleMounts(sides.left!.conn_id), api.roleMounts(sides.right!.conn_id)])
+      .then(([l, r]) => { if (live) { setFrom(l); setTo(r); setLoaded(true); } })
+      .catch((e) => live && setMountError((e as Error).message));
+    return () => { live = false; };
+  }, [sides.left, sides.right]);
+
+  const choice = (m: AuthMount) => pick[m.path] ?? (to.some((t) => t.path === m.path && t.kind === m.kind) ? m.path : "");
+  // One source mount per target mount: two would each delete the other's roles
+  const takenBy = (m: AuthMount, target: string) => from.some((o) => o.path !== m.path && choice(o) === target);
+  const ready = !roles || loaded;
+
+  async function go() {
+    setBusy(true); setError(null);
+    try {
+      const mounts: Record<string, string> = {};
+      if (roles) for (const m of from) if (choice(m) !== m.path) mounts[m.path] = choice(m);
+      const { blob, name } = await api.policyPromote({ left: sides.left!.conn_id, right: sides.right!.conn_id, profile, roles, mounts, deletes });
+      download(blob, name);
+      ref.current?.close();
+    } catch (e) {
+      setError((e as ApiError).status === 409 ? "Nothing to promote." : (e as Error).message);
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <dialog ref={ref} className="review" onClose={onClose} aria-label="Download as HCL and script">
+      <header className="review-head">
+        <h2>Download as HCL and script</h2>
+        <button type="button" className="btn ghost icon small" aria-label="Close" onClick={() => ref.current?.close()}>✕</button>
+      </header>
+      <div className="review-body">
+        <p className="subtle">A zip with one <code>.hcl</code> file per policy that differs, and <code>apply.sh</code>, which makes <strong>{sides.right!.label}</strong> match
+          {" "}<strong>{sides.left!.label}</strong> with the vault CLI (<code>--dry-run</code> shows the difference first). Nothing is written to either Vault now.</p>
+        <label className="inline-check"><input type="checkbox" checked={roles} onChange={(e) => setRoles(e.target.checked)} /> With auth roles</label>
+        {roles && !loaded && !mountError && <div className="subtle"><span className="spinner" /> Reading the auth mounts…</div>}
+        {roles && mountError && (
+          <div className="notice error" role="alert">Couldn’t read the auth mounts: {mountError}. Untick <strong>With auth roles</strong> to download the policies alone.</div>
+        )}
+        {roles && from.length > 0 && (
+          <fieldset className="export-pick">
+            <legend>Auth mounts on {sides.left!.label}, and where their roles go on {sides.right!.label}</legend>
+            {from.map((m) => (
+              <label key={m.path} className="field inline"><span><span className="mono">auth/{m.path}</span> <span className="subtle">({m.kind})</span></span>
+                <select aria-label={`Target for auth/${m.path}`} value={choice(m)} onChange={(e) => setPick({ ...pick, [m.path]: e.target.value })}>
+                  {to.filter((t) => t.kind === m.kind && !takenBy(m, t.path)).map((t) => <option key={t.path} value={t.path}>auth/{t.path}</option>)}
+                  <option value="">— skip —</option>
+                </select></label>
+            ))}
+          </fieldset>
+        )}
+        <div>
+          <label className="inline-check"><input type="checkbox" checked={deletes} onChange={(e) => setDeletes(e.target.checked)} /> Include deletes</label>
+          <div className="subtle">{rightOnly === 0 ? "Nothing on the right only, so nothing would be deleted."
+            : `${rightOnly} ${rightOnly === 1 ? "policy" : "policies"} only on ${sides.right!.label} would be deleted by apply.sh${roles ? ", with any roles only there" : ""}. Left alone otherwise.`}</div>
+        </div>
+        {error && <div className="notice error" role="alert">{error}</div>}
+      </div>
+      <footer className="review-foot">
+        <span className="spacer" />
+        <button type="button" className="btn ghost" onClick={() => ref.current?.close()}>Cancel</button>
+        <button type="button" className="btn primary" onClick={go} disabled={busy || !ready}>{busy && <span className="spinner" />} Download zip</button>
+      </footer>
+    </dialog>
   );
 }
 
