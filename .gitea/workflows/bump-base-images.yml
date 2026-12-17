@@ -1,0 +1,82 @@
+# Weekly: have Red Hat rebuilt the base images? Runs scripts/bump-base-images.sh and, if any
+# pinned digest moved, pushes a branch and opens a pull request. Merging it, publishing to GitHub
+# and releasing a patch version stay with a person: the release gets the new images, and the
+# next scan on GitHub closes the alerts the rebuild fixed.
+#
+# One pull request at a time: while a bump pull request is open, a run does nothing (merge or
+# close it first).
+#
+# Checks: Gitea starts no workflows for what the Actions token pushes or opens, so with it alone
+# the pull request has no checks. Add a repository secret BUMP_TOKEN (a personal access token
+# with write:repository) and the branch and pull request come from it, and the checks (security
+# scan included) run as for any other pull request. Without it the pull request says so.
+name: bump-base-images
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"   # Mondays, 05:41 UTC, before GitHub's weekly scan
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    env:
+      API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+      TOKEN: ${{ secrets.BUMP_TOKEN || secrets.GITHUB_TOKEN }}
+      CHECKS: ${{ secrets.BUMP_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4   # main on the schedule; a manual run takes the branch it's started on
+        with:
+          token: ${{ secrets.BUMP_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Is a bump pull request already open?
+        id: open
+        run: |
+          set -euo pipefail
+          n=$(curl -fsS -H "Authorization: token $TOKEN" "$API/pulls?state=open&limit=50" |
+              jq '[.[] | select(.head.ref | startswith("bump-base-images-"))] | length')
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          [[ $n == 0 ]] || echo "::notice::A base image pull request is already open: merge or close it first."
+
+      - name: Update the pinned digests
+        id: bump
+        if: steps.open.outputs.count == '0'
+        run: |
+          set -euo pipefail
+          ./scripts/bump-base-images.sh | tee bump.log
+          if grep -q '^!!' bump.log; then echo "::warning::some images couldn't be resolved (see the log)"; fi
+          if git diff --quiet; then
+            echo "::notice::Every base image is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push a branch and open a pull request
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          branch="bump-base-images-$(date -u +%Y%m%d)"
+          git config user.name "Lockstep base image bump"
+          git config user.email "actions@noreply.invalid"
+          git checkout -b "$branch"
+          git add Dockerfile dev/seed/Dockerfile dev/dex/Dockerfile compose.yaml deploy/demo/compose.yaml
+          git commit -q -m "Base images: latest Red Hat Hardened Image builds" -m "$(grep '^->' bump.log)"
+          git push -q origin "$branch"
+          note=""
+          if [[ $CHECKS != true ]]; then
+            note="**No checks ran:** this came from the Actions token (no BUMP_TOKEN secret). Run make scan on the branch before merging."
+          fi
+          body=$(printf '%s\n\n```\n%s\n```\n\n%s\n\n%s\n' \
+            "Pinned Red Hat Hardened Image digests moved to the latest builds (scripts/bump-base-images.sh, run weekly by .gitea/workflows/bump-base-images.yml)." \
+            "$(grep '^->\|^!!' bump.log)" \
+            "$note" \
+            "Before merging: let the checks finish (the security scan shows what the rebuild fixed), and add a CHANGELOG line under Security if it fixes a CVE. After merging: publish to GitHub and release a patch version so the published image gets the new base.")
+          jq -n --arg head "$branch" --arg body "$body" \
+            '{title: "Base images: latest Red Hat Hardened Image builds", head: $head, base: "main", body: $body}' |
+            curl -fsS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+              --data @- "$API/pulls" | jq -r '"opened pull request #\(.number): \(.html_url)"'

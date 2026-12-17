@@ -6,11 +6,13 @@ the image, the Helm chart and the app share one version.
 ## [Unreleased]
 
 ### Fixed
+- **Browse:** a value editor opened before the secret's values had loaded stays read-only ("Loading the current value…") until they arrive. Typing in that moment could leave the loaded value mixed into the new one.
 - Durations in auth roles (`1h30m`) are parsed in linear time: a long string of digits with no unit could take minutes. Policy block comments are found without a regular expression.
 - Which tool wrote an OpenTofu state is read from the provider's registry host, not from a substring anywhere in its address.
 
 ### Changed
 - **Helm chart:** every resource names `{{ .Release.Namespace }}`.
+- **Weekly base image bump (Gitea):** a scheduled workflow opens a pull request when Red Hat rebuilds a pinned base image.
 - **Code scanning:** Bandit's SARIF upload keeps medium severity and confidence and up (the full report and the scan gate are unchanged); the action self-test no longer uploads its demo findings.
 
 ## [1.6.0] - 2026-12-17

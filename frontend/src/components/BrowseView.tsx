@@ -510,6 +510,8 @@ function SecretPanel({ target, path, config, reveal, stage, onStage, onInspect, 
               const typed = k in draft.set;
               const ed = editing[k];
               const isNewKey = !info?.keys?.includes(k);
+              // the current value is still on its way: typing now would be mixed into it when it lands
+              const waiting = !!ed && !values && !typed && !isNewKey && info?.state === "present" && info?.caps.read !== false && !error;
               return (
                 <tr key={k} className={removed ? "removed" : typed ? "typed" : ""}>
                   <td className="mono key">{k}{isNewKey && <span className="badge kind equal">new</span>}</td>
@@ -518,6 +520,7 @@ function SecretPanel({ target, path, config, reveal, stage, onStage, onInspect, 
                       <div className="value-editor">
                         <textarea className="mono" rows={Math.min(8, Math.max(1, ed.text.split("\n").length))} value={ed.text}
                                   aria-label={`New value for ${k}`} spellCheck={false}
+                                  readOnly={waiting} aria-busy={waiting} placeholder={waiting ? "Loading the current value…" : undefined}
                                   onChange={(e) => setEditing({ ...editing, [k]: { ...ed, text: e.target.value, error: undefined } })} />
                         <div className="editor-tools">
                           <label className="inline-check"><input type="checkbox" checked={ed.json} onChange={(e) => setEditing({ ...editing, [k]: { ...ed, json: e.target.checked } })} /> JSON</label>

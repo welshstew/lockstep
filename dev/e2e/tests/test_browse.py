@@ -126,6 +126,33 @@ def test_new_secret_rollback_delete_and_undelete(page, sandbox, vault_a):
     assert vault_a.get("app-config", f"{sandbox}/fresh") == {"a": "1"}
 
 
+def test_edit_waits_for_the_current_value(page, sandbox, vault_a):
+    """Edit opens before the values arrive; until they do the editor is read-only, so typing can't be mixed
+    into the value when it lands (seen as '22b' for '2b')."""
+    vault_a.put("app-config", f"{sandbox}/slow", {"k": "2"})
+    held = []
+    page.route("**/api/browse/values**", lambda r: held.append(r))
+    open_browse(page, sandbox)
+    tree(page).get_by_role("button", name="slow", exact=True).click()
+    panel = page.locator(".secret-panel")
+    panel.get_by_role("button", name="Edit").click()
+    box = panel.get_by_label("New value for k")
+    expect(box).not_to_be_editable()
+    expect(box).to_have_attribute("placeholder", "Loading the current value…")
+    for _ in range(100):  # the held request reaches the route handler while Playwright waits
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "the values request never came"
+    for r in held:
+        r.continue_()
+    page.unroute("**/api/browse/values**")
+    expect(box).to_have_value("2")
+    expect(box).to_be_editable()
+    box.fill("2b")
+    expect(box).to_have_value("2b")
+
+
 def test_stage_changes_and_review(page, sandbox, vault_a, tmp_path):
     vault_a.put("app-config", f"{sandbox}/one", {"k": "1"})
     vault_a.put("app-config", f"{sandbox}/two", {"k": "2"})

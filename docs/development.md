@@ -230,6 +230,8 @@ Three workflows run on every pull request and on `main`, on GitHub Actions (`.gi
 
 On GitHub, `weekly-scan.yml` also runs every Monday, as new CVEs turn up between changes. It runs the same security scan on `main`, and scans the published `latest` image with Grype (`scripts/scan-published.sh`), since a fresh build can have newer packages than the image people run. If either fails it opens an issue, or comments on the one that's open. Usually `make bump-base-images` and a patch release fix it. GitHub pauses scheduled workflows after 60 days without activity in the repository.
 
+On Gitea, `.gitea/workflows/bump-base-images.yml` runs `scripts/bump-base-images.sh` every Monday before that scan. When a pinned digest has moved, it pushes `bump-base-images-<date>` and opens a pull request; while one is open, later runs do nothing. Merging, publishing and the patch release stay manual. Gitea starts no checks for what the Actions token pushes, so add a repository secret `BUMP_TOKEN` (a personal access token with `write:repository`) for the pull request's checks to run; without it the pull request says no checks ran.
+
 The tests and e2e jobs each run the stack as their own compose project (`lockstep-tests-<run>`, `lockstep-ci-<run>`) with `compose.ci.yaml`, which publishes **no ports**, so runs can't clash with each other or with other services on the CI host. Nothing is bind-mounted (Dex's config and the tests are baked into images), because a runner's Docker host can't see the job's checkout. The stack is removed, volumes included, at the end of every run.
 
 ## Releasing
