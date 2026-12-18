@@ -114,7 +114,7 @@ function ExplainPolicies({ targets }: { targets: ScanTarget[] }) {
       .then((r) => { if (live) setNames(r.names); })
       .catch((e) => { if (live) setNamesError(e.message); });
     return () => { live = false; };
-  }, [target?.conn_id, source]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target?.conn_id, source]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id, not a new object each render
 
   useEffect(() => { setResult(null); }, [target?.conn_id, target?.mount, target?.prefix]);
 

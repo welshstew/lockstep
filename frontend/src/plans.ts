@@ -23,6 +23,19 @@ export async function downloadReport(p: SyncPlan) {
   saveFile(await api.planReport(p), planFileName(p, "md"), "text/markdown");
 }
 
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+const UNDO_ACTIONS = new Set(["restore", "delete", "undelete"]);
+
+/** Whether a parsed file has what the undo panel shows: the server checks the rest (and the
+ * signature) before anything is applied. */
+export function isUndoPlan(x: unknown): x is UndoPlan {
+  return isObj(x) && x.format === "lockstep.undo-plan" && typeof x.id === "string" && typeof x.created_at === "string"
+    && typeof x.signature === "string" && Array.isArray(x.entries) && x.entries.length > 0
+    && x.entries.every((e) => isObj(e) && isObj(e.vault) && typeof e.vault.vault === "string"
+      && typeof e.vault.mount === "string" && typeof e.path === "string" && UNDO_ACTIONS.has(e.action as string)
+      && typeof e.current_version === "number" && (e.restore_version === null || typeof e.restore_version === "number"));
+}
+
 /** Make an undo plan for what these results (copies, a plan, an import) wrote, and download it.
  * Returns the file name. */
 export async function downloadUndoPlan(results: ChangeResult[], undoes?: string): Promise<string> {

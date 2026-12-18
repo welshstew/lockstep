@@ -121,6 +121,9 @@ class Settings(BaseSettings):
     plan_trusted_keys: Annotated[list[TrustedKey], NoDecode] = []
     plan_issuer: str = ""
     plan_ttl_hours: int = Field(default=168, gt=0, le=24 * 90)
+    # Refuse drift baselines, accepted-drift files and waivers that aren't signed by a trusted key, wherever
+    # one is used (the CLI's --require-signed everywhere, and the Matrix tab)
+    require_signed: bool = False
     # 1 or more: a plan (sync, access or undo) applied here needs that many approvals from different people other
     # than its creator (four-eyes, as a check against mistakes). A preset's "approvals" asks for it for that Vault only.
     plan_approvals: int = Field(default=0, ge=0, le=5)

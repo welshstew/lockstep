@@ -5,15 +5,35 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-18
+
+Fixes and hardening from an outside code review: passwords inside database role statements are kept out of reports, trusted proxies are configurable, drift files can be required to be signed everywhere, one-time secrets are masked until shown, and the UI recovers from a tab that fails to render.
+
+**Upgrading from 1.6:** nothing to change. If Lockstep runs behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address or network (the default, `*`, trusts any client's `X-Forwarded-For`).
+
+### Security
+- **A password written into a database role's statements** (`WITH PASSWORD = '…'`, `IDENTIFIED BY '…'`, instead of `{{password}}`) no longer reaches a config drift report, a stripped state (`config strip-state`) or a config comparison: it shows as `…`. Codify leaves such a role out, as it does a connection with its password in the URL.
+- **`X-Forwarded-For`:** the image now reads which proxies it trusts from `FORWARDED_ALLOW_IPS` (still `*` by default). Set it to your proxy's address or network so a client can't choose the address the rate limits and the sign-in throttle count.
+- An export recipient that isn't an age public key is named by its place in the list, never echoed back; an age secret key pasted there is called out as one.
+
 ### Fixed
+- **Policies › Roles:** a right-side role pairs with one left role. A mapping claims it before a role of the same name, and the other is shown as missing on the right, with a note.
 - **Browse:** a value editor opened before the secret's values had loaded stays read-only ("Loading the current value…") until they arrive. Typing in that moment could leave the loaded value mixed into the new one.
 - Durations in auth roles (`1h30m`) are parsed in linear time: a long string of digits with no unit could take minutes. Policy block comments are found without a regular expression.
 - Which tool wrote an OpenTofu state is read from the provider's registry host, not from a substring anywhere in its address.
+- **A tab that fails to render** shows a message with **Try again** in its place, and the rest of the page keeps working; before, the whole page went blank.
+- **Compare:** an answer for sides that have since changed (a compare still running when you pick another mount or prefix) is dropped instead of shown under the new sides. The Transit tool does the same for a side or engine you've moved off.
+- **Sync plans:** an undo plan file that's damaged or incomplete is refused with a message, instead of breaking the page.
+- **Copy buttons** say **Copy failed** when the browser doesn't allow copying, instead of doing nothing.
 
 ### Changed
+- **`LOCKSTEP_REQUIRE_SIGNED`:** `true` refuses unsigned drift baselines, accepted-drift files and waivers everywhere they're used: every CLI check without passing `--require-signed`, and accepted drift in the Matrix tab. Off by default, as before.
 - **Helm chart:** every resource names `{{ .Release.Namespace }}`.
+- **One-time secrets are masked until shown:** an encrypted export's one-time key, a Browse **Share once** token and an AppRole wrapped secret ID show as dots with a **Show** button, like values in a comparison. Copying works without showing them.
 - **Weekly base image bump (Gitea):** a scheduled workflow opens a pull request when Red Hat rebuilds a pinned base image.
+- **Frontend lint and unit tests:** `npm run lint` (oxlint with React's hook rules) and `npm test` (vitest, over profile validation and API errors) run in CI. Each suppressed hook-dependency warning now says why.
 - **Code scanning:** Bandit's SARIF upload keeps medium severity and confidence and up (the full report and the scan gate are unchanged); the action self-test no longer uploads its demo findings.
+- **Action self-test:** the CLI under test is the same release as the action (it was still v0.12.0), and the job fails if the two pins differ and warns when a newer release exists. The Helm test image is tagged `helm-test` instead of an old version number. `docs/security.md` explains why the Red Hat image signature check skips the transparency log.
 
 ## [1.6.0] - 2026-12-17
 

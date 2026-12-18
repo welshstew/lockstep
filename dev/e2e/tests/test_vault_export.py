@@ -37,12 +37,13 @@ def test_vault_export_and_import_with_new_mounts(page, vault_a, vault_b, tmp_pat
         assert path.name.startswith("lockstep-vault-export-") and path.name.endswith(".encrypted.json")
         assert "vx-marker" not in path.read_text() and tag not in path.read_text()  # names are encrypted too
         expect(exp).to_contain_text("2 mounts, 2 secrets")
-        key = exp.get_by_label("Export key").inner_text()
+        exp.get_by_role("button", name="Show export key").click()
+        key = exp.get_by_label("Export key", exact=True).inner_text()
 
         # ---- open it on Import, rename one mount, create both
         imp = page.locator("section[aria-label=Import]")
         imp.get_by_label("Export file").set_input_files(str(path))
-        imp.get_by_label("Export key").fill(key)
+        imp.get_by_label("Export key", exact=True).fill(key)
         imp.get_by_role("button", name="Open").click()
         expect(imp.locator(".file-chip")).to_contain_text("Vault export · 2 mounts · 2 secrets")
         imp.get_by_label("Import into").select_option("right")

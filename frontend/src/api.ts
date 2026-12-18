@@ -82,8 +82,13 @@ async function vaultExportStream(body: {
   return readResult<VaultExportResult, { mounts: number; current: string }>(res, onProgress);
 }
 
-/** The result line of an NDJSON export response, passing progress lines on. */
-async function readResult<T, P>(res: Response, onProgress: (p: P) => void): Promise<T> {
+const EXPORT_WORDS = {
+  failed: "The export failed.",
+  cut: "The export stopped before it finished (the connection was cut). Try again, or export a narrower path.",
+};
+
+/** The result line of an NDJSON response (an export, a scan), passing progress lines on. */
+async function readResult<T, P>(res: Response, onProgress: (p: P) => void, words = EXPORT_WORDS): Promise<T> {
   if (!res.ok || !res.body) {
     const j = await parseJson(res);
     throw new ApiError(res.status, j?.detail?.message ?? res.statusText, j?.detail ?? {});
@@ -95,7 +100,7 @@ async function readResult<T, P>(res: Response, onProgress: (p: P) => void): Prom
     let ev;
     try { ev = JSON.parse(line); } catch { throw notJson(res); }
     if (ev.progress) onProgress(ev.progress);
-    if (ev.error) throw new ApiError(ev.error.status ?? 500, ev.error.message ?? "The export failed.", ev.error);
+    if (ev.error) throw new ApiError(ev.error.status ?? 500, ev.error.message ?? words.failed, ev.error);
     return ev.result ? ev.result as T : null;
   };
   for (;;) {
@@ -113,7 +118,7 @@ async function readResult<T, P>(res: Response, onProgress: (p: P) => void): Prom
     if (done) {
       const r = handle(parts.join(""));
       if (r) return r;
-      throw new ApiError(502, "The export stopped before it finished (the connection was cut). Try again, or export a narrower path.");
+      throw new ApiError(502, words.cut);
     }
   }
 }
@@ -129,26 +134,10 @@ async function expiryStream(sides: { side: "left" | "right"; conn_id: string; mo
     headers: { "X-Requested-With": "lockstep", "Content-Type": "application/json" },
     body: JSON.stringify({ sides, include_pki: includePki }),
   });
-  if (!res.ok || !res.body) {
-    const j = await parseJson(res);
-    throw new ApiError(res.status, j?.detail?.message ?? res.statusText, j?.detail ?? {});
-  }
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buf = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    buf += value ?? "";
-    const lines = buf.split("\n");
-    buf = done ? "" : lines.pop()!;
-    for (const line of lines.filter((l) => l.trim())) {
-      let ev;
-      try { ev = JSON.parse(line); } catch { throw notJson(res); }
-      if (ev.progress) onProgress(ev.progress);
-      if (ev.error) throw new ApiError(ev.error.status ?? 500, ev.error.message ?? "The scan failed.", ev.error);
-      if (ev.result) return ev.result as ExpiryResult;
-    }
-    if (done) throw new ApiError(502, "The scan stopped before it finished (the connection was cut). Try again, or scan a narrower path.");
-  }
+  return readResult<ExpiryResult, ExpiryProgress>(res, onProgress, {
+    failed: "The scan failed.",
+    cut: "The scan stopped before it finished (the connection was cut). Try again, or scan a narrower path.",
+  });
 }
 
 const q = (params: Record<string, string>) => new URLSearchParams(params).toString();

@@ -231,7 +231,7 @@ export function SecretRow({ secret, left, right, reveal, open, onToggle, changes
       .then(([l, r]) => { if (live) setValues({ left: l, right: r }); })
       .catch((e) => { if (live) setError(e.message); });
     return () => { live = false; };
-  }, [open, reveal, values, left, right, secret]);
+  }, [open, reveal, values, left, right, secret]); // eslint-disable-line react-hooks/exhaustive-deps -- fileData is new each render; the file it reads comes with the sides, which are listed
 
   const slash = secret.path.lastIndexOf("/");
   const dir = slash >= 0 ? secret.path.slice(0, slash + 1) : "";
@@ -286,7 +286,7 @@ export function SecretRow({ secret, left, right, reveal, open, onToggle, changes
       }));
       return changed ? next : e;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only newly arrived values fill editors; startValue is new each render
   }, [values]);
 
   function stopEdit(side: Side, key: string) {

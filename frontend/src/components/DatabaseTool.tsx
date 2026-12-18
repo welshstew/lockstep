@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { CopyButton } from "./CopyButton";
 
 type Overview = Awaited<ReturnType<typeof api.databaseOverview>>;
 type Creds = Awaited<ReturnType<typeof api.databaseCreds>>;
@@ -87,7 +88,7 @@ export function DatabaseTool({ connId, readOnly, allowClipboard }: { connId: str
           {Object.entries(creds.data).map(([k, v]) => (
             <div key={k} className="field-row"><span className="subtle">{k}</span>
               <code className="mono" aria-label={k}>{shown || k === "username" ? v : "••••••••"}</code>
-              {allowClipboard && <button type="button" className="btn ghost small" onClick={() => navigator.clipboard?.writeText(v)}>Copy</button>}
+              {allowClipboard && <CopyButton text={v} />}
             </div>
           ))}
           <div className="notice warn">Shown only now. They stop working when the lease ends; revoke them when you’re done.</div>

@@ -138,6 +138,7 @@ def managed_by(type_: str, address: str, raw: dict) -> list[Managed]:
             values[k] = v
     if codify.inline_password(str(values.get("connection_url") or "")):
         values["connection_url"] = HIDDEN
+    values.update({k: codify.redact_statements(v) for k, v in values.items() if k.endswith("_statements")})
     return [Managed(spec.kind, spec.path.format(**names), type_, address, values)]
 
 
@@ -166,6 +167,7 @@ def kept(type_: str, raw: dict) -> dict | None:
     for d in (out, *(v[0] for k, v in out.items() if k in _BLOCKS and isinstance(v, list))):
         if codify.inline_password(str(d.get("connection_url") or "")):
             d["connection_url"] = HIDDEN
+        d.update({k: codify.redact_statements(v) for k, v in d.items() if k.endswith("_statements")})
     return out
 
 

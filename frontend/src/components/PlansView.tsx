@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { api } from "../api";
-import { approvalsNeeded, downloadReport, downloadUndoPlan, planFileName, saveFile, vaultLabel } from "../plans";
+import { approvalsNeeded, downloadReport, downloadUndoPlan, isUndoPlan, planFileName, saveFile, vaultLabel } from "../plans";
 import { absoluteTime } from "../time";
 import type { Connection, PlanApplyResult, PlanCheck, PlanCheckStatus, SyncPlan, UndoApplyResult, UndoCheck, UndoPlan } from "../types";
 
@@ -165,7 +165,11 @@ export function PlansView({ connections, leftConnId, rightConnId, readOnly }: Pr
     try {
       let raw: unknown;
       try { raw = JSON.parse(await file.text()); } catch { throw new Error("This file isn't valid JSON, so it can't be a Lockstep plan."); }
-      if ((raw as { format?: string })?.format === "lockstep.undo-plan") { setUndo(raw as UndoPlan); return; }
+      if ((raw as { format?: string })?.format === "lockstep.undo-plan") {
+        if (!isUndoPlan(raw)) throw new Error("This file isn’t a complete Lockstep undo plan: it may have been edited or cut short. Make the undo plan again.");
+        setUndo(raw);
+        return;
+      }
       const v = await api.planVerify(raw);
       setPlan(v.plan);
       setLocal(v.local);

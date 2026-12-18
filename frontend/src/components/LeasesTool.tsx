@@ -30,7 +30,7 @@ export function LeasesTool({ connId, readOnly }: { connId: string; readOnly: boo
       }
     } catch (e) { setLevel(null); setError((e as Error).message); }
   }
-  useEffect(() => { load(""); }, [connId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(""); }, [connId]); // eslint-disable-line react-hooks/exhaustive-deps -- load is redefined each render; reload only for a new connection
 
   const crumbs = prefix.split("/").filter(Boolean);
   const phrase = `revoke ${picked.size} lease${picked.size === 1 ? "" : "s"}`;

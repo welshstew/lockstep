@@ -76,7 +76,7 @@ export async function readDriftBaseline(file: File): Promise<DriftBaseline> {
 }
 
 export function MatrixView({ connections, files, onFile, left, right, shared, personal, onOpenPair }: Props) {
-  const initial = useMemo(load, []);
+  const initial = useMemo(() => load(), []);
   const [baselineName, setBaselineNameState] = useState(initial.baselineName);
   // The baseline: a Vault location or an opened export file. It starts as the left side's.
   const [baseline, setBaselineState] = useState<SideSelection>(() => initial.baseline ?? { connId: left.connId, mount: left.mount, prefix: left.prefix, fileId: left.fileId });

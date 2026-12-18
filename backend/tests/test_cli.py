@@ -327,6 +327,14 @@ def test_signed_baseline_and_waivers(env, capsys, monkeypatch):
     assert "plain.json isn't signed" in capsys.readouterr().err
 
 
+    # LOCKSTEP_REQUIRE_SIGNED asks for it everywhere, without the flag; a run with no drift files is unaffected
+    monkeypatch.setenv("LOCKSTEP_REQUIRE_SIGNED", "true")
+    assert main(["compare", *env.args, "--baseline", "plain.json", "-q"]) == 2
+    assert "plain.json isn't signed" in capsys.readouterr().err
+    assert main(["compare", *env.args, "--baseline", "drift.json", "-q"]) == 0
+    assert main(["compare", *env.args, "-q"]) == 1
+
+
 def test_compare_pushes_metrics(env, capsys, monkeypatch):
     from lockstep.cli import pushgateway
 

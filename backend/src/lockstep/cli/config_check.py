@@ -101,7 +101,7 @@ def start(args, settings: Settings, *, host: str, namespace: str | None, policie
     if args.waivers:
         f = drift.load_waivers_file(args.waivers, ConfigWaiver)
         note = drift.check_signed("config-waivers", f.body(), f.issuer, f.signature, drift.cli_keys(settings),
-                                  args.waivers, args.require_signed)
+                                  args.waivers, args.require_signed or settings.require_signed)
         run.notes += [note] if note else []
         # one file can serve both checks: each takes its own
         run.waivers = [w for w in f.waivers if w.path.startswith("policy:") == policies]

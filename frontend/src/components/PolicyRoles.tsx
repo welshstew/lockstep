@@ -10,6 +10,7 @@ import { ExplainResultView } from "./PoliciesView";
 import { AuthUsers } from "./AuthUsers";
 import { PolicySelect } from "./PolicySelect";
 import type { AuthUserMount } from "../types";
+import { MaskedSecret } from "./MaskedSecret";
 
 type View = "mount" | "compare" | "new";
 const DRAFTS_KEY = "lockstep.roleDrafts";
@@ -113,7 +114,7 @@ export function PolicyRoles({ targets, sides, canApply = false, userWrite = fals
       setMount((cur) => (cur.startsWith("__") || m.some((x) => x.path === cur) ? cur : m[0]?.path ?? ""));
     }).catch((e) => live && setError(e.message));
     return () => { live = false; };
-  }, [conn?.conn_id, view, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conn?.conn_id, view, reloads]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id, not a new object each render
 
   if (!conns.length) return <div className="notice info">Connect a Vault on a side to see its auth roles.</div>;
 
@@ -327,7 +328,7 @@ function MountRoles({ connId, mount, target, canApply, label }: { connId: string
                 {issued && (
                   <div className="share-panel" role="region" aria-label="Issued secret ID">
                     <div>Role ID: <code className="mono share-token">{issued.role_id}</code></div>
-                    <div>Wrapped secret ID (opens once, within {Math.round(issued.ttl / 60)} minutes): <code className="mono share-token" aria-label="Wrapped secret ID">{issued.wrapping_token}</code></div>
+                    <div>Wrapped secret ID (opens once, within {Math.round(issued.ttl / 60)} minutes): <MaskedSecret text={issued.wrapping_token} label="Wrapped secret ID" /></div>
                     <div className="subtle mono">vault unwrap -field=secret_id {"<token>"}  # then: vault write auth/{mount}/login role_id=… secret_id=…</div>
                   </div>
                 )}
@@ -362,13 +363,13 @@ function CompareRoles({ sides }: { sides: CompareSides }) {
     let live = true;
     api.roleMounts(sides.left.conn_id).then((m) => { if (live) { setLm(m); setLeft((cur) => keep(m, cur)); } }).catch(() => live && setLm([]));
     return () => { live = false; };
-  }, [sides.left?.conn_id, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sides.left?.conn_id, reloads]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id; keep() reads the current choice through setLeft
   useEffect(() => {
     if (!sides.right) return;
     let live = true;
     api.roleMounts(sides.right.conn_id).then((m) => { if (live) { setRm(m); setRight((cur) => keep(m, cur, left)); } }).catch(() => live && setRm([]));
     return () => { live = false; };
-  }, [sides.right?.conn_id, reloads]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sides.right?.conn_id, reloads]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id; the left choice is only a hint for a new list
   if (!sides.left || !sides.right) return <div className="notice info">Connect a Vault on both sides to compare their roles.</div>;
 
   async function run() {
@@ -451,7 +452,7 @@ function NewRole({ connId, mounts, canApply, label }: { connId: string; mounts: 
     if (!draft) { setChecked(null); return; }
     const t = setTimeout(() => api.roleCheck(draft.kind, draft.body, connId).then(setChecked).catch((e) => setError(e.message)), 250);
     return () => clearTimeout(t);
-  }, [JSON.stringify(draft), connId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(draft), connId]); // eslint-disable-line react-hooks/exhaustive-deps -- compared by value: the draft is a new object each render
 
   const fromTemplate = (t: RoleTemplate) => {
     const m = mounts.find((x) => x.kind === t.kind);

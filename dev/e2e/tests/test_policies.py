@@ -364,7 +364,9 @@ def test_approle_role_and_issue_a_secret_id(page, sandbox, vault_a):
         role.get_by_role("button", name="Issue a secret ID…").click()
         page.get_by_role("region", name="Issue a secret ID").get_by_role("button", name="Issue").click()
         issued = page.get_by_role("region", name="Issued secret ID")
-        token = issued.get_by_label("Wrapped secret ID").inner_text()
+        expect(issued.get_by_label("Wrapped secret ID", exact=True)).to_have_text("••••••••••••")  # masked until shown
+        issued.get_by_role("button", name="Show wrapped secret ID").click()
+        token = issued.get_by_label("Wrapped secret ID", exact=True).inner_text()
         assert len(token) > 20
         unwrapped = vault_a.c.post("sys/wrapping/unwrap", headers={"X-Vault-Token": token}).json()["data"]
         assert unwrapped["secret_id"]

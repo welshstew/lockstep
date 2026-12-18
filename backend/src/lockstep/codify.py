@@ -379,6 +379,29 @@ def inline_password(url: str) -> bool:
     return rest == url and ":" in url.split("://", 1)[-1].rpartition("@")[0]
 
 
+_PLACEHOLDER = re.compile(r"\{\{\s*\w+\s*\}\}")
+_SQL_SECRET = re.compile(
+    r"""(\b(?:password|passwd|pwd|identified\s+by)\b\s*=?\s*N?)('(?:[^']|'')+'|"[^"]+")"""  # quoted
+    r"""|(\b(?:password|passwd|pwd)\b\s*=\s*)([^\s;'",)]+)""",  # unquoted, after =
+    re.IGNORECASE)
+
+
+def redact_sql(sql: str) -> str:
+    """A database statement with any password written into it replaced by …: what {{password}}
+    stands in for is left as it is."""
+    def one(m: re.Match) -> str:
+        head, value = (m[1], m[2]) if m[1] is not None else (m[3], m[4])
+        quote = value[0] if value[0] in "'\"" else ""
+        inner = value[1:-1] if quote else value
+        return m[0] if _PLACEHOLDER.fullmatch(inner.strip()) else f"{head}{quote}…{quote}"
+    return _SQL_SECRET.sub(one, sql)
+
+
+def redact_statements(v: Any) -> Any:
+    """A list of statements, each through redact_sql; anything else as it is."""
+    return [redact_sql(x) if isinstance(x, str) else x for x in v] if isinstance(v, list) else v
+
+
 _TUNE_LISTS = ("audit_non_hmac_request_keys", "audit_non_hmac_response_keys", "passthrough_request_headers",
                "allowed_response_headers")
 
@@ -653,6 +676,10 @@ def codify(s: Source, kinds: set[str] | None = None, ignore: list[str] | None = 
         connections[(path, name)] = Ref(f"{r.address}.name", name)
     for (path, name), role in sorted(s.database.items()):
         if ignored(f"{path}/roles/{name}"):
+            continue
+        if any(redact_statements(role.get(k)) != role.get(k) for k in role if k.endswith("_statements")):
+            leave(f"{path}/roles/{name}", "database role with a password inside its statements "
+                                         "(use {{password}} instead)")
             continue
         db = role.get("db_name") or ""
         attrs = [("backend", backend("mount", path)), ("name", name), ("db_name", connections.get((path, db), db)),

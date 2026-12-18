@@ -198,6 +198,14 @@ def test_api_matrix(client, vaults, three, monkeypatch):
     r = client.post("/api/matrix", json={**body, "environments": envs3})
     assert r.status_code == 400 and "was changed after release-lockstep signed it" in r.json()["detail"]["message"]
 
+    # LOCKSTEP_REQUIRE_SIGNED: an unsigned accepted-drift file is refused; the signed one still passes
+    monkeypatch.setattr(get_settings(), "require_signed", True, raising=False)
+    envs3[1] |= {"accepted": drift}
+    r = client.post("/api/matrix", json={**body, "environments": envs3})
+    assert r.status_code == 400 and "isn't signed" in r.json()["detail"]["message"]
+    envs3[1] |= {"accepted": signed}
+    assert client.post("/api/matrix", json={**body, "environments": envs3}).status_code == 200
+
 
 def test_api_matrix_from_an_export(client, vaults, three):
     """An export file as the baseline: compared like a Vault, with no Vault behind it."""
@@ -271,6 +279,12 @@ def test_cli_matrix(vaults, three, tmp_path, monkeypatch, capsys):
     assert rc == 0, out
     assert "≠*" in out and "*: accepted drift" in out and "apart from accepted drift (1 row)" in out
     assert "≠ different (accepted)" in (tmp_path / "m2.md").read_text()
+    monkeypatch.setenv("LOCKSTEP_REQUIRE_SIGNED", "true")  # dev.base.json isn't signed
+    assert main(["matrix", "m2.yaml"]) == 2
+    assert "dev.base.json isn't signed" in capsys.readouterr().err
+    assert main(["matrix", "m.yaml"]) == 1  # no accepted: files, nothing to check
+    capsys.readouterr()
+    monkeypatch.delenv("LOCKSTEP_REQUIRE_SIGNED")
     spec2["environments"][0]["prefix"] = f"{three}/test"
     (tmp_path / "m3.yaml").write_text(yaml.safe_dump(spec2))
     assert main(["matrix", "m3.yaml"]) == 2

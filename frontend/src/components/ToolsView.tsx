@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { CompareSides } from "./PolicyCompare";
 import { LeasesTool } from "./LeasesTool";
 import { DatabaseTool } from "./DatabaseTool";
+import { CopyButton } from "./CopyButton";
 
 type Op = "encrypt" | "decrypt" | "rewrap" | "sign" | "verify" | "hmac";
 const OPS: { id: Op; label: string; needs: "encryption" | "signing" | "any"; input: string }[] = [
@@ -32,14 +33,21 @@ export function ToolsView({ sides, readOnly = false, allowClipboard = true }: { 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // `live`: an answer for a side or mount since left behind is dropped, not shown as this one's
   useEffect(() => {
     if (!conn) return;
+    let live = true;
     setMounts(null);
-    api.transitMounts(conn.conn_id).then((m) => { setMounts(m); setMount(m[0]?.path ?? ""); }).catch((e) => setError(e.message));
+    api.transitMounts(conn.conn_id).then((m) => { if (live) { setMounts(m); setMount(m[0]?.path ?? ""); } })
+      .catch((e) => { if (live) setError(e.message); });
+    return () => { live = false; };
   }, [conn?.conn_id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!conn || !mount) { setKeys([]); return; }
-    api.transitKeys(conn.conn_id, mount).then((k) => { setKeys(k.keys); setKey(k.keys[0]?.name ?? ""); }).catch((e) => setError(e.message));
+    let live = true;
+    api.transitKeys(conn.conn_id, mount).then((k) => { if (live) { setKeys(k.keys); setKey(k.keys[0]?.name ?? ""); } })
+      .catch((e) => { if (live) setError(e.message); });
+    return () => { live = false; };
   }, [conn?.conn_id, mount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A key that can't do the chosen operation (e.g. a signing key and Decrypt): switch to one it can
@@ -137,7 +145,7 @@ export function ToolsView({ sides, readOnly = false, allowClipboard = true }: { 
             {out && (
               <div className={`share-panel${out.valid === false ? " bad" : ""}`} role="region" aria-label="Result">
                 <div className="field-row"><strong>Result</strong>{out.key_version ? <span className="subtle">key version {out.key_version}</span> : null}<span className="spacer" />
-                  {allowClipboard && <button type="button" className="btn ghost small" onClick={() => navigator.clipboard?.writeText(out.result)}>Copy</button>}
+                  {allowClipboard && <CopyButton text={out.result} />}
                   {(op === "encrypt" || op === "sign") && <button type="button" className="btn ghost small" onClick={() => {
                     if (op === "encrypt") { setOp("decrypt"); setText(out.result); } else { setOp("verify"); setSignature(out.result); }
                     setOut(null);

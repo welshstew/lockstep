@@ -59,6 +59,18 @@ def test_compare_with_mappings_and_rewrites():
     assert pairs[("only-left", None)]["status"] == "left_only" and pairs[(None, "only-right")]["status"] == "right_only"
 
 
+def test_a_right_role_pairs_once():
+    from lockstep.policy.compare import PolicyProfile
+    left = {"web": {"token_ttl": 60}, "zz-web": {"token_ttl": 30}, "zz-api": {}}
+    right = {"web": {"token_ttl": 60}}
+    prof = PolicyProfile(name="p", mappings=[{"left": "zz-*", "right": "*"}])
+    rows = compare_roles(left, right, prof)
+    assert [(r["left"], r["right"], r["status"]) for r in rows] == [
+        ("web", None, "left_only"), ("zz-api", None, "left_only"), ("zz-web", "web", "different")]
+    assert rows[0]["note"] == "web on the right is paired with zz-web"
+    assert rows[1]["note"] == "expected api on the right"
+
+
 @pytest.fixture
 def k8s(client, vaults):
     """A throwaway Kubernetes auth mount on each Vault (no cluster needed to read and write roles)."""

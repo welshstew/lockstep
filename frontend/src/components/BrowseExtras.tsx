@@ -3,6 +3,8 @@ import { api } from "../api";
 import { absoluteTime, relativeTime } from "../time";
 import type { BrowseSecret } from "../types";
 import { formatValue } from "./ValueCell";
+import { CopyButton } from "./CopyButton";
+import { MaskedSecret } from "./MaskedSecret";
 
 /** A secret as YAML: values shown only where `shown` allows, masked otherwise. */
 export function toYaml(data: Record<string, unknown>, shown: (k: string) => boolean): string {
@@ -70,7 +72,6 @@ export function Snippets({ mount, path, keys, url, pending }: {
   mount: string; path: string; keys: string[]; url?: string | null;
   pending?: { set: string[]; remove: string[] };
 }) {
-  const [copied, setCopied] = useState<string | null>(null);
   const tf = path.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(\d)/, "_$1");
   const ph = (k: string) => `${k}=<${k}>`;
   const items: [string, string][] = [
@@ -92,14 +93,13 @@ export function Snippets({ mount, path, keys, url, pending }: {
     ["OpenTofu / Terraform: write, values kept out of state", tfWrite(mount, path, tf, keys)],
     ["OpenTofu / Terraform: read, without state", tfRead(mount, path, tf)],
   );
-  const copy = (label: string, text: string) => navigator.clipboard?.writeText(text).then(() => { setCopied(label); setTimeout(() => setCopied(null), 1500); });
   return (
     <div className="snippets">
       <div className="subtle">{url ? <>For <span className="mono">export VAULT_ADDR={url}</span>; values</> : <>With <span className="mono">VAULT_ADDR</span> set; values</>} are placeholders.</div>
       {items.map(([label, text]) => (
         <div key={label} className="snippet">
           <div className="snippet-head"><span>{label}</span>
-            <button type="button" className="btn ghost small" onClick={() => copy(label, text)}>{copied === label ? "Copied" : "Copy"}</button></div>
+            <CopyButton text={text} /></div>
           <pre className="mono">{text}</pre>
         </div>
       ))}
@@ -175,7 +175,6 @@ export function SharePanel({ conn_id, mount, path, keys, version, onClose }: {
   const [result, setResult] = useState<{ token: string; ttl: number; keys: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   async function go() {
     setBusy(true);
@@ -214,8 +213,8 @@ export function SharePanel({ conn_id, mount, path, keys, version, onClose }: {
         <>
           <div><strong>One-time token</strong> for {result.keys.join(", ")}, valid for {Math.round(result.ttl / 60)} minutes:</div>
           <div className="field-row">
-            <code className="mono share-token" aria-label="Wrapping token">{result.token}</code>
-            <button type="button" className="btn small" onClick={() => navigator.clipboard?.writeText(result.token).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>
+            <MaskedSecret text={result.token} label="Wrapping token" />
+            <CopyButton text={result.token} className="btn small" />
           </div>
           <div className="subtle">Send it to the person. They open it in Lockstep (<strong>Browse → Open a shared token…</strong>, signed in to the same Vault)
             or with <span className="mono">vault unwrap {"<token>"}</span>. If they say it was already used, someone else opened it: change the values.</div>

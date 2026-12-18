@@ -23,7 +23,7 @@ jobs:
       COMPOSE_PROJECT_NAME: lockstep-vault-release-${{ github.run_id }}
       COMPOSE: docker compose -f compose.yaml -f compose.ci.yaml
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Remove what cancelled runs left behind
         run: ./scripts/ci-cleanup.sh

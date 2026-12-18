@@ -396,7 +396,7 @@ _URL_PASSWORD = re.compile(r"(://[^:/@]+:)(?!\{\{password\}\})[^@]+(@)")
 
 
 def _engine_clean(kind: str, d: dict) -> dict:
-    d = {k: x for k, x in d.items() if k not in ENGINE_VOLATILE}
+    d = {k: codify.redact_statements(x) if k.endswith("_statements") else x for k, x in d.items() if k not in ENGINE_VOLATILE}
     if kind == "config":  # database connections: the URL without an inline password
         details = dict(d.pop("connection_details", None) or {})
         if details.get("connection_url"):

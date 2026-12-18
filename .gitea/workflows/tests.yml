@@ -1,4 +1,4 @@
-# Backend tests (pytest) on every PR (and on main): the same suite as `make test`, run in the
+# Backend tests (pytest), and the frontend's lint and unit tests, on every PR (and on main): the same suite as `make test`, run in the
 # test image against the seeded compose Vaults and Dex, in an isolated compose project with no
 # published ports. Kubernetes-auth tests that need a real k3s token are skipped here.
 # Results (JUnit + stack logs) are uploaded as the "backend-test-reports" artifact.
@@ -20,7 +20,7 @@ jobs:
       COMPOSE_PROJECT_NAME: lockstep-tests-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE: docker compose -f compose.yaml -f compose.ci.yaml
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Remove what cancelled runs left behind
         run: ./scripts/ci-cleanup.sh
@@ -43,7 +43,7 @@ jobs:
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v3   # v4+ refuses to run on Gitea ("not supported on GHES")
         with:
           name: backend-test-reports
           path: reports/tests
@@ -54,3 +54,18 @@ jobs:
         run: |
           docker rm -f "$COMPOSE_PROJECT_NAME-tests" >/dev/null 2>&1 || true
           $COMPOSE --profile test down -v --remove-orphans
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Lint, unit tests and type check
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm test
+          npm run typecheck

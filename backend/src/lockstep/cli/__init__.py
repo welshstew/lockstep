@@ -300,13 +300,14 @@ def _drift_inputs(args):
     wfile = drift_mod.load_waivers_file(args.waivers) if args.waivers else None
     notes: list[str] = []
     if baseline or wfile:
-        keys = drift_mod.cli_keys(cli_settings(args))
+        settings = cli_settings(args)
+        keys, require = drift_mod.cli_keys(settings), args.require_signed or settings.require_signed
         if baseline:
             notes.append(drift_mod.check_signed("baseline", baseline.body(), baseline.issuer, baseline.signature, keys,
-                                                args.baseline, args.require_signed))
+                                                args.baseline, require))
         if wfile:
             notes.append(drift_mod.check_signed("waivers", wfile.body(), wfile.issuer, wfile.signature, keys,
-                                                args.waivers, args.require_signed))
+                                                args.waivers, require))
     outputs = args.output or []
     if outputs.count("-") > 1:
         raise CliError("Only one -o can be '-' (stdout).")

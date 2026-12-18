@@ -40,7 +40,7 @@ export function AccessApply({ changes, label, onClose, plan, connIds = [], canAp
   useEffect(() => {
     if (plan) check(plan);
     else if (changes) api.accessPreview(changes).then(setItems).catch((e) => setError(e.message));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the dialog opens with its plan or changes
   const unapproved = Boolean(approvals && approvals.approved_by.length < approvals.required);
 
   async function approve() {

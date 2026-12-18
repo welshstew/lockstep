@@ -228,12 +228,20 @@ def compare_roles(left: dict[str, dict], right: dict[str, dict], profile: Policy
     """Pair roles by name (or the profile's mappings) and compare them field by field.
     `left`/`right`: name -> normalised role."""
     out = []
-    taken: set[str] = set()
+    targets = {name: map_name(name, profile) for name in left}
+    # Each right role pairs once: a mapping claims it before a role of the same name does
+    paired: dict[str, str] = {}
+    for name in sorted(left, key=lambda n: (targets[n] is None, n)):
+        want = targets[name] if targets[name] is not None else name
+        if want in right and want not in paired:
+            paired[want] = name
+    taken = set(paired)
     for name in sorted(left):
-        target = map_name(name, profile)
-        rname = target if target in right else (name if target is None and name in right else None)
-        if rname:
-            taken.add(rname)
+        target = targets[name]
+        want = target if target is not None else name
+        rname = want if paired.get(want) == name else None
+        note = (f"expected {target} on the right" if target and want not in right
+                else f"{want} on the right is paired with {paired[want]}" if want in paired and not rname else "")
         lrole = {k: rewrite(v, profile) for k, v in left[name].items()}
         rrole = right.get(rname) if rname else None
         fields = []
@@ -244,7 +252,7 @@ def compare_roles(left: dict[str, dict], right: dict[str, dict], profile: Policy
                     fields.append({"field": k, "label": LABELS.get(k, k), "left": left[name].get(k), "right": b})
         out.append({"left": name, "right": rname, "mapped": target is not None,
                     "status": "left_only" if rrole is None else "different" if fields else "equal",
-                    "fields": fields, "note": f"expected {target} on the right" if target and not rname else ""})
+                    "fields": fields, "note": note})
     out += [{"left": None, "right": n, "mapped": False, "status": "right_only", "fields": [], "note": ""}
             for n in sorted(right) if n not in taken]
     return out

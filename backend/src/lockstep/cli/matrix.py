@@ -175,7 +175,8 @@ async def run(args) -> int:
                                                         else base_prefix)
         places.append((e, _target(e, spec.auth, addr, ns), mount.strip("/"), (prefix or "").strip("/"), rules))
     keys = drift_keys(settings)
-    accepted = [_accepted(e, args.file, base_mount, base_prefix, m, pre, keys, args.require_signed)
+    require = args.require_signed or settings.require_signed  # the error below is for the flag alone
+    accepted = [_accepted(e, args.file, base_mount, base_prefix, m, pre, keys, require)
                 for e, _t, m, pre, _r in places[1:]]
     if args.require_signed and not any(accepted):
         raise CliError("--require-signed checks the environments' accepted: files, and none has one.")

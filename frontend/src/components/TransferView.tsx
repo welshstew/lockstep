@@ -7,6 +7,8 @@ import type {
 import { FileLoader, FileSummary, VaultFileSummary } from "./FileLoader";
 import { formatValue } from "./ValueCell";
 import { downloadUndo, downloadUndoPlan, vaultUndoWrites } from "../plans";
+import { CopyButton } from "./CopyButton";
+import { MaskedSecret } from "./MaskedSecret";
 
 type VaultSide = { conn_id: string; mount: string; prefix: string };
 export interface SideOption {
@@ -322,17 +324,12 @@ const problemsOf = (sk: ExportSkipped) => [sk.unreadable.length && `${sk.unreada
   sk.truncated && "secrets beyond the listing limit"].filter(Boolean).join("; ");
 
 function KeyBox({ k, onHide }: { k: string; onHide: () => void }) {
-  const [copied, setCopied] = useState(false);
   return (
     <div className="key-box">
       <strong>Your one-time key</strong>
-      <code className="mono key-text" aria-label="Export key">{k}</code>
+      <MaskedSecret text={k} label="Export key" className="mono key-text" />
       <div className="row">
-        <button type="button" className="btn small" onClick={async () => {
-          await navigator.clipboard.writeText(k);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        }}>{copied ? "Copied" : "Copy key"}</button>
+        <CopyButton text={k} label="Copy key" className="btn small" />
         <span className="subtle">Shown once and never stored. Keep it apart from the file: without it the file can’t be opened.</span>
       </div>
       <button type="button" className="btn ghost small" onClick={onHide}>I’ve saved the key: hide it</button>

@@ -213,6 +213,8 @@ def test_engine_clean_redacts():
     t = _engine_clean("config", {"connection_details": {"connection_url": "postgresql://{{username}}:{{password}}@db/x"}})
     assert t["connection_details"]["connection_url"].endswith("{{password}}@db/x")
     assert "keys" not in _engine_clean("keys", {"type": "aes", "keys": {"1": 123}, "latest_version": 3})
+    r = _engine_clean("roles", {"db_name": "x", "creation_statements": ["CREATE LOGIN x WITH PASSWORD = 'hunter2';"]})
+    assert r["creation_statements"] == ["CREATE LOGIN x WITH PASSWORD = '…';"]
 
 
 def test_profile_pairs_mounts_rewrites_and_ignores(client, vaults):

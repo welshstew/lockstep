@@ -76,11 +76,11 @@ async def compare_matrix(body: MatrixRequest, session: Sess, settings: Conf):
 
 def _signer(e: MatrixEnvironment, settings) -> str | None:
     """Check a signed accepted-drift file against this server's trusted plan keys: an edited one, or one
-    signed by a key it doesn't trust, is refused. Returns who signed it (None: unsigned, or no keys to check)."""
+    signed by a key it doesn't trust, is refused, and with LOCKSTEP_REQUIRE_SIGNED an unsigned one. Returns who signed it (None: unsigned, or no keys to check)."""
     b = e.accepted
     keys = plansign.keys(settings)
     try:
-        note = driftsign.check("baseline", b.body(), b.issuer, b.signature, keys, e.accepted_name)
+        note = driftsign.check("baseline", b.body(), b.issuer, b.signature, keys, e.accepted_name, settings.require_signed)
     except driftsign.SignatureProblem as x:
         raise HTTPException(400, detail={"message": f"The accepted drift for {e.name.strip()}: {x}"}) from x
     return keys.trusted[b.issuer.key_id][0] if note and b.issuer and b.issuer.key_id in keys.trusted else None

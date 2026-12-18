@@ -64,7 +64,7 @@ export function ConnectForm({ config, onConnected, onCancel, initialPresetId, si
         .catch(() => { if (live) setMethods(null); });
     }, custom ? 400 : 0);
     return () => { live = false; clearTimeout(t); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- targetBody is derived from target and url, which are listed
   }, [target, url, namespace]);
 
   async function startOidc() {

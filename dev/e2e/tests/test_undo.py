@@ -42,3 +42,14 @@ def test_copy_then_undo(page, sandbox, vault_a, vault_b, tmp_path):
     page.get_by_role("button", name="Apply undo plan").click()
     expect(page.locator(".notice", has_text="Undone: 1 of 1")).to_be_visible()
     assert vault_b.get("app-config", f"{sandbox}/db") == {"password": "old", "only_b": "x"}
+
+
+def test_a_damaged_undo_plan_is_refused_with_a_message(page, tmp_path):
+    path = tmp_path / "lockstep-undo-damaged.json"
+    path.write_text(json.dumps({"format": "lockstep.undo-plan", "version": 1, "id": "x", "entries": [{"path": "a"}]}))
+    page.get_by_role("tab", name="Sync plans").click()
+    page.get_by_label("Plan file").set_input_files(path)
+    expect(page.get_by_role("alert")).to_contain_text("isn’t a complete Lockstep undo plan")
+    expect(page.locator(".plan-table")).to_have_count(0)
+    page.get_by_role("tab", name="Compare", exact=True).click()
+    expect(page.locator("section.side-card.left")).to_be_visible()

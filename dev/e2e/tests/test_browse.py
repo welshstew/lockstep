@@ -242,7 +242,9 @@ def test_share_once_and_open_it(page, sandbox, vault_a):
     share = page.get_by_role("region", name="Share once")
     share.get_by_label("user").uncheck()
     share.get_by_role("button", name="Create one-time token").click()
-    token = share.get_by_label("Wrapping token").inner_text()
+    expect(share.get_by_label("Wrapping token", exact=True)).to_have_text("••••••••••••")  # masked until shown
+    share.get_by_role("button", name="Show wrapping token").click()
+    token = share.get_by_label("Wrapping token", exact=True).inner_text()
     assert len(token) > 20
 
     page.get_by_role("button", name="Open a shared token…").click()

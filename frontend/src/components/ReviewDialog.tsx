@@ -58,7 +58,7 @@ export function ReviewDialog({ result, changeset, onChangeset, reveal, profile, 
       .then((p) => { if (live) setPlans(p); })
       .catch((e) => { if (live) setError(e.message); });
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the dialog is open for one pair of sides and one profile
   }, [changes, reveal, result]);
 
   const ready = plans?.filter((p) => p.status === "ready") ?? [];

@@ -31,6 +31,28 @@ def test_sign_in_compare_and_filter(page):
     expect(page.locator(".secret")).to_have_count(1)
 
 
+def test_an_answer_for_sides_since_changed_is_dropped(page, sandbox, vault_a, vault_b):
+    """A compare still running when a side changes: its answer is for the old sides, so it isn't shown."""
+    vault_a.put("app-config", f"{sandbox}/x", {"k": "a"})
+    vault_b.put("app-config", f"{sandbox}/x", {"k": "b"})
+    connect_both(page, prefix=sandbox)
+    held = []
+    page.route("**/api/compare", lambda r: held.append(r))
+    page.get_by_role("button", name=re.compile(r"^\s*Compare$")).click()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "the compare request never came"
+    side(page, "left").get_by_placeholder("e.g. payments/").fill(f"{sandbox}/elsewhere")
+    for r in held:
+        r.continue_()
+    page.unroute("**/api/compare")
+    page.wait_for_timeout(1500)
+    expect(page.locator(".cols-head")).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile(r"^\s*Compare$"))).to_be_enabled()
+
+
 def test_values_masked_until_revealed(page):
     connect_both(page)
     compare(page)

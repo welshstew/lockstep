@@ -34,11 +34,11 @@ export function PkiIssue({ targets, readOnly, onInspect }: { targets: ScanTarget
     if (!target) return;
     setMounts(null);
     api.pkiMounts(target.conn_id).then((m) => { setMounts(m); setMount(m[0]?.path ?? ""); }).catch(() => setMounts([]));
-  }, [target?.conn_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target?.conn_id]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id, not a new object each render
   useEffect(() => {
     if (!target || !mount) { setOverview(null); return; }
     api.pkiOverview(target.conn_id, mount).then((o) => { setOverview(o); setRole(o.roles[0]?.name ?? ""); }).catch((e) => setError(e.message));
-  }, [target?.conn_id, mount]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target?.conn_id, mount]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id, not a new object each render
   useEffect(() => {
     const prefix = target?.prefix.replace(/^\/+|\/+$/g, "");
     if (cn) setPath(`${prefix ? `${prefix}/` : ""}certs/${cn}`);

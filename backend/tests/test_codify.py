@@ -101,6 +101,38 @@ def test_a_connection_with_placeholders_is_written(url):
     assert "database.tf" in tf(database(url))
 
 
+@pytest.mark.parametrize("sql, redacted", [
+    (f"CREATE LOGIN [{{{{name}}}}] WITH PASSWORD = '{MARKER}';", "CREATE LOGIN [{{name}}] WITH PASSWORD = '…';"),
+    (f"CREATE LOGIN x WITH PASSWORD = N'{MARKER}'", "CREATE LOGIN x WITH PASSWORD = N'…'"),
+    (f"CREATE USER 'u'@'%' IDENTIFIED BY '{MARKER}';", "CREATE USER 'u'@'%' IDENTIFIED BY '…';"),
+    (f'ALTER ROLE "u" WITH LOGIN PASSWORD "{MARKER}"', 'ALTER ROLE "u" WITH LOGIN PASSWORD "…"'),
+    (f"ALTER ROLE u PASSWORD 'it''s {MARKER}'", "ALTER ROLE u PASSWORD '…'"),
+    (f"EXEC grant @user='u', @pwd={MARKER};", "EXEC grant @user='u', @pwd=…;"),
+])
+def test_a_credential_in_sql_is_redacted(sql, redacted):
+    assert codify.redact_sql(sql) == redacted
+
+
+@pytest.mark.parametrize("sql", [
+    "CREATE ROLE \"{{name}}\" WITH LOGIN PASSWORD '{{password}}' VALID UNTIL '{{expiration}}';",
+    "CREATE LOGIN [{{name}}] WITH PASSWORD = '{{ password }}';", "CREATE USER '{{name}}'@'%' IDENTIFIED BY '{{password}}';",
+    "SET password_encryption = 'scram-sha-256';", "ALTER ROLE u PASSWORD NULL;", "GRANT SELECT ON t TO \"{{name}}\";",
+])
+def test_sql_with_placeholders_is_left_alone(sql):
+    assert codify.redact_sql(sql) == sql
+
+
+def test_a_database_role_with_a_credential_in_its_statements_is_left_out():
+    s = database("postgresql://h/x")
+    s.database = {("db", "r"): {"db_name": "x", "creation_statements": ["CREATE ROLE \"{{name}}\";"],
+                                "rollback_statements": [f"ALTER ROLE admin PASSWORD '{MARKER}';"]},
+                  ("db", "ok"): {"db_name": "x", "creation_statements": ["CREATE ROLE \"{{name}}\" PASSWORD '{{password}}';"]}}
+    c = codify.codify(s)
+    assert [x["path"] for x in c.left_out if "password" in x["reason"]] == ["db/roles/r"]
+    out = "".join(codify.files(c).values())
+    assert MARKER not in out and "db_ok" in out
+
+
 def test_a_connection_holding_more_than_codify_knows_is_left_out():
     c = codify.codify(database("postgresql://h/x", tls_certificate_key=MARKER))
     assert any("tls_certificate_key" in x["reason"] for x in c.left_out)

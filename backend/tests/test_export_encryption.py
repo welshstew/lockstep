@@ -80,6 +80,17 @@ def test_age():
         ex.parse_recipients(["# nobody"])
 
 
+def test_a_bad_recipient_is_named_by_its_place_never_echoed():
+    good = str(x25519.Identity.generate().to_public())
+    with pytest.raises(ex.ExportError, match="Recipient 2 isn't an age public key") as e:
+        ex.parse_recipients([good, "# comment\nnot-a-key-hunter2"])
+    assert "hunter2" not in str(e.value)
+    secret = str(x25519.Identity.generate())
+    with pytest.raises(ex.ExportError, match="secret key") as e:
+        ex.parse_recipients([secret])
+    assert secret not in str(e.value) and secret[15:30] not in str(e.value)
+
+
 def test_teams_setting_checks_keys():
     good = str(x25519.Identity.generate().to_public())
     assert ExportTeam(name="Platform", recipients=[f" {good} "]).recipients == [good]

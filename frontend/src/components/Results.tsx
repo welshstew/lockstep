@@ -120,16 +120,14 @@ export function Results({ result, reveal, leftLabel, rightLabel, changeset, onCh
     { id: "all", label: "Everything", n: s.total },
   ];
 
-  const warnings = [
-    ...(["left", "right"] as const).flatMap((side) => {
+  const warnings = (["left", "right"] as const).flatMap((side) => {
       const sum = result[side];
       const label = side === "left" ? leftLabel : rightLabel;
       return [
         sum.denied.length > 0 && `${label}: no permission to list ${sum.denied.map((d) => d || "(root)").join(", ")}. Secrets there show as “No access”.`,
         sum.truncated && `${label}: too many secrets, so the listing was cut short. Narrow it with a path prefix.`,
       ].filter(Boolean) as string[];
-    }),
-  ];
+    });
 
   const toggleOpen = (path: string) => setOpen((o) => {
     const next = new Set(o);

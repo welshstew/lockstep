@@ -1,4 +1,4 @@
-# Backend tests (pytest) on every PR (and on main): the same suite as `make test`, run in the
+# Backend tests (pytest), and the frontend's lint and unit tests, on every PR (and on main): the same suite as `make test`, run in the
 # test image against the seeded compose Vaults and Dex, in an isolated compose project with no
 # published ports. Kubernetes-auth tests that need a real k3s token are skipped here.
 # Results (JUnit + stack logs) are uploaded as the "backend-test-reports" artifact.
@@ -64,3 +64,18 @@ jobs:
         run: |
           docker rm -f "$COMPOSE_PROJECT_NAME-tests" >/dev/null 2>&1 || true
           $COMPOSE --profile test down -v --remove-orphans
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Lint, unit tests and type check
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm test
+          npm run typecheck

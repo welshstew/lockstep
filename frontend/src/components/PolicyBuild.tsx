@@ -6,6 +6,7 @@ import { AccessApply } from "./AccessApply";
 import { saveAccessPlan } from "../accessPlan";
 import { AudienceField, parseAudience } from "./AudienceField";
 import { ExplainResultView } from "./PoliciesView";
+import { CopyButton } from "./CopyButton";
 
 const DRAFTS_KEY = "lockstep.policyDrafts";
 const OPEN_KEY = "lockstep.policyDraftOpen";
@@ -76,7 +77,7 @@ export function PolicyBuild({ targets, canApply = false }: { targets: ScanTarget
         .catch((e) => { setBuildError((e as Error).message); setHcl(""); });
     }, 250);
     return () => clearTimeout(t);
-  }, [JSON.stringify(draft)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(draft)]); // eslint-disable-line react-hooks/exhaustive-deps -- compared by value: the draft is a new object each render
 
   const newDraft = () => {
     const d: PolicyDraft = { name: `new-policy-${drafts.length + 1}`, mount: target?.mount ?? "secret", rules: [{ where: "", can: ["names", "read"] }] };
@@ -317,7 +318,7 @@ export function PolicyBuild({ targets, canApply = false }: { targets: ScanTarget
                   <label className="inline-check"><input type="checkbox" checked={withDefault} onChange={(e) => setWithDefault(e.target.checked)} /> with the default policy</label>
                 </>
               )}
-              <button type="button" className="btn ghost small" disabled={!hcl} onClick={() => navigator.clipboard?.writeText(hcl)}>Copy HCL</button>
+              <CopyButton text={hcl} label="Copy HCL" disabled={!hcl} />
               <button type="button" className="btn ghost small" disabled={!hcl || !NAME.test(draft.name)}
                       onClick={() => download(new Blob([hcl], { type: "text/plain" }), `${draft.name}.hcl`)}>Download .hcl</button>
             </div>

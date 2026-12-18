@@ -55,7 +55,7 @@ function save(key: string, v: unknown) {
 
 /** Browse one connection's KV v2 mount as a tree, and edit it with check-and-set. */
 export function BrowseView({ config, target, reveal, onInspect, onGo }: Props) {
-  const hash = useMemo(readHash, []);
+  const hash = useMemo(() => readHash(), []);
   const root = target ? clean(target.prefix) : "";
   const [folders, setFolders] = useState<Record<string, BrowseList | "loading" | { error: string }>>({});
   const [open, setOpen] = useState<Set<string>>(new Set([""]));
@@ -89,7 +89,7 @@ export function BrowseView({ config, target, reveal, onInspect, onGo }: Props) {
     } catch (e) {
       setFolders((f) => ({ ...f, [folder]: { error: (e as Error).message } }));
     }
-  }, [target?.conn_id, target?.mount]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target?.conn_id, target?.mount]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed on the connection's id and mount, not a new object each render
 
   // A new connection or mount: start again at its prefix (or at the linked path)
   useEffect(() => {
@@ -106,7 +106,7 @@ export function BrowseView({ config, target, reveal, onInspect, onGo }: Props) {
     setOpen(opened);
     setSelected(linked);
     opened.forEach((f) => loadFolder(f));
-  }, [key, root]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, root]); // eslint-disable-line react-hooks/exhaustive-deps -- a new connection or mount (key) starts again; the address link is read once
 
   const select = (path: string | null) => {
     setSelected(path);
@@ -348,7 +348,7 @@ function SecretPanel({ target, path, config, reveal, stage, onStage, onInspect, 
     }
   }, [target.conn_id, target.mount, path]);
 
-  useEffect(() => { setError(null); loadInfo(version); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setError(null); loadInfo(version); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps -- a new connection, mount or path remounts this panel (its key)
 
   const needValues = reveal || shown.size > 0 || Object.keys(editing).length > 0;
   useEffect(() => {
@@ -358,7 +358,7 @@ function SecretPanel({ target, path, config, reveal, stage, onStage, onInspect, 
       .then((r) => { if (live) setValues(r.data); })
       .catch((e) => { if (live) setError(`Couldn’t read values: ${(e as Error).message}`); });
     return () => { live = false; };
-  }, [needValues, info]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [needValues, info]); // eslint-disable-line react-hooks/exhaustive-deps -- a new path or version brings new info, which is listed
 
   // Fill editors that were opened before the values arrived
   useEffect(() => {
@@ -766,7 +766,7 @@ function BrowseReview({ target, staged, reveal, onClose }: { target: BrowseTarge
   useEffect(() => { ref.current?.showModal(); }, []);
   useEffect(() => {
     api.browsePreview(target.conn_id, target.mount, edits, reveal).then(setPreview).catch((e) => setError(e.message));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, when the dialog opens with its staged edits
 
   async function apply() {
     setBusy(true);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SideRef } from "./api";
 import { ExpiryView, type ScanTarget } from "./components/ExpiryView";
 import { PoliciesView } from "./components/PoliciesView";
@@ -8,6 +8,7 @@ import { MfaPrompt } from "./components/MfaPrompt";
 import { applyTheme, loadTheme, type Theme } from "./theme";
 import { BrowseView, readHash } from "./components/BrowseView";
 import { ConnectionsPane } from "./components/ConnectionsPane";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MatrixView } from "./components/MatrixView";
 import { PlansView } from "./components/PlansView";
 import { Results } from "./components/Results";
@@ -83,6 +84,12 @@ function startPolicyDraft(mount: string, folder: string) {
   } catch { /* storage unavailable: Build opens without the draft */ }
 }
 
+const TAB_NAMES = {
+  browse: "Browse", compare: "Compare", matrix: "Matrix", expiry: "Certificate expiry", plans: "Sync plans",
+  transfer: "Export & import", policies: "Policies", config: "Configuration", tools: "Tools",
+} as const;
+type View = keyof typeof TAB_NAMES;
+
 export function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -102,7 +109,7 @@ export function App() {
       const base = prev.connId ? prev : sides.find((s) => s.connId && !s.fileId) ?? null;
       return base && base.mount !== h.mount ? { connId: base.connId, mount: h.mount, prefix: "" } : prev;
     });
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, on load: follows a Browse link in the address
   const [result, setResult] = useState<CompareResult | null>(null);
   const [comparing, setComparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +119,7 @@ export function App() {
   const [changeset, setChangeset] = useState<Changeset>({});
   const [reviewing, setReviewing] = useState(false);
   const [inspecting, setInspecting] = useState<InspectTarget[] | null>(null);
-  const [view, setView] = useState<"browse" | "compare" | "matrix" | "expiry" | "plans" | "transfer" | "policies" | "config" | "tools">(() => {
+  const [view, setView] = useState<View>(() => {
     if (window.location.hash.startsWith("#/browse/")) return "browse";
     try {
       const v = localStorage.getItem("lockstep.view");
@@ -203,7 +210,12 @@ export function App() {
 
   useEffect(() => saveSides(sides), [sides]);
 
+  // Each compare's number: an answer that isn't the latest one's (a side changed, or another compare
+  // started) is for other sides, so it's dropped
+  const compareRun = useRef(0);
   const setSide = (i: 0 | 1) => (s: SideSelection) => {
+    compareRun.current++;
+    setComparing(false);
     setSides((prev) => (i === 0 ? [s, prev[1]] : [prev[0], s]));
     setResult(null);
     setChangeset({});
@@ -215,7 +227,7 @@ export function App() {
     if (!rerun) return;
     setRerun(false);
     runCompare();
-  }, [rerun]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rerun]); // eslint-disable-line react-hooks/exhaustive-deps -- runCompare is new each render; this runs the current one once the prefix is cleared
   const clearPrefix = (i: 0 | 1) => {
     const hadResult = result !== null;
     setSide(i)({ ...sides[i], prefix: "" });
@@ -243,12 +255,14 @@ export function App() {
 
   async function runCompare() {
     const [l, r] = sides;
+    const run = ++compareRun.current;
     setComparing(true);
     setError(null);
     setChangeset({});
     try {
       const rules = draftRules ? mergeRules(activeProfile?.rules, draft) : activeProfile?.rules ?? null;
       const res = await api.compare(sideRef(l), sideRef(r), rules, withMetadata);
+      if (run !== compareRun.current) return;
       setResult(res);
       setResultRules(rules);
       // The comparison knows each mount's KV version (a profile may have picked the mount)
@@ -257,11 +271,12 @@ export function App() {
         b.connId === r.connId && b.mount === r.mount ? { ...b, kvVersion: res.right.kv_version } : b,
       ]);
     } catch (e) {
+      if (run !== compareRun.current) return;
       setError((e as Error).message);
       setResult(null);
       refresh().catch(() => {});
     } finally {
-      setComparing(false);
+      if (run === compareRun.current) setComparing(false);
     }
   }
 
@@ -337,6 +352,7 @@ export function App() {
       {view !== "compare" && view !== "matrix" && view !== "browse" && view !== "tools" && view !== "config" && sides.some((s) => s.kvVersion === "1") && (
         <div className="notice info kv1-note">A side is a KV v1 mount: this tab needs a KV v2 mount, so it leaves that side out. KV v1 mounts are only compared, in Compare.</div>
       )}
+      <ErrorBoundary key={view} what={`The ${TAB_NAMES[view]} tab`}>
       {view === "tools" ? (
         <ToolsView sides={Object.fromEntries(sides.flatMap((s, i) => {
           const c = !s.fileId && connections.find((x) => x.id === s.connId);
@@ -563,11 +579,14 @@ export function App() {
                       }} />
       )}
       </>)}
+      </ErrorBoundary>
 
       {inspecting && (
-        <Inspector targets={inspecting} reveal={reveal}
-                   trustCandidates={result ? trustCandidates(result, label(sides[0]), label(sides[1])) : []}
-                   onClose={() => setInspecting(null)} />
+        <ErrorBoundary what="The inspector">
+          <Inspector targets={inspecting} reveal={reveal}
+                     trustCandidates={result ? trustCandidates(result, label(sides[0]), label(sides[1])) : []}
+                     onClose={() => setInspecting(null)} />
+        </ErrorBoundary>
       )}
     </div>
   );

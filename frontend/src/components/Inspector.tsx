@@ -145,7 +145,7 @@ function InspectColumn({ target, shared, reveal, onCert, onTrustRoot }: {
       .catch((e) => { if (live) setError(e.message); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- options compared by value (optsKey); onCert is new each render
   }, [optsKey, target.loc]);
 
   const showPassword = out && (anyNeedsPassword(out.root) || out.password_suggestions.length > 0 || applied.password

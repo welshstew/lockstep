@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react";
+import { CopyButton } from "./CopyButton";
 
 interface Props {
   side: "left" | "right";
@@ -42,7 +43,6 @@ export function ValueCell(props: Props) {
 
 function ValueBody({ side, unavailable, reveal, loading, value, highlight, typed }: Props) {
   const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   if (unavailable) {
     const text = { absent: "not present", no_access: "no access", deleted: "deleted", error: "read failed" }[unavailable];
@@ -59,11 +59,7 @@ function ValueBody({ side, unavailable, reveal, loading, value, highlight, typed
       <div className={`val ${expanded ? "expanded" : ""} ${highlight ? `diff-${side[0]}` : ""}`}>
         {typed && <span className="type-tag">{typeName(value)}</span>}{text}
       </div>
-      <button type="button" className="btn small copy" onClick={async () => {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
-      }}>{copied ? "Copied" : "Copy"}</button>
+      <CopyButton text={text} className="btn small copy" />
       {long && (
         <div className="val-tools">
           <button type="button" className="btn ghost small" onClick={() => setExpanded(!expanded)}>

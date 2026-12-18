@@ -102,6 +102,16 @@ def test_waivers_file_and_its_signature(tmp_path, monkeypatch, capsys):
     assert "was changed after" in err and "waivers sign --config" in err
     assert main(cmd) == 2 and main([*cmd, "--waivers", str(f), "--baseline", str(st)]) == 2
 
+    # LOCKSTEP_REQUIRE_SIGNED: the same, without the flag (and nothing to check without waivers)
+    plain = tmp_path / "plain.yaml"
+    plain.write_text("waivers:\n  - {path: kv-old, field: x, owner: t, reason: r, expires: 2099-01-31}\n")
+    monkeypatch.setenv("LOCKSTEP_REQUIRE_SIGNED", "true")
+    capsys.readouterr()
+    assert main([*cmd[:-1], "--waivers", str(plain)]) == 2
+    assert "plain.yaml isn't signed" in capsys.readouterr().err
+    main(cmd[:-1])
+    assert "reach" in capsys.readouterr().err  # got as far as Vault
+
 
 def test_a_secrets_waiver_isnt_one_for_configuration(tmp_path):
     f = tmp_path / "w.yaml"
@@ -183,6 +193,9 @@ SECRETS = state(
     res("vault_database_secret_backend_connection", "b", backend="db", name="b",
         postgresql=[{"connection_url": "postgres://{{username}}:{{password}}@h/db", "password_wo": MARKER}]),
     res("vault_database_secrets_mount", path="dbs", postgresql=[{"name": "c", "password": MARKER}]),
+    res("vault_database_secret_backend_role", "r", backend="db", name="r", db_name="a",
+        creation_statements=[f"CREATE LOGIN [{{{{name}}}}] WITH PASSWORD = '{MARKER}';"],
+        revocation_statements=[f"ALTER LOGIN admin WITH PASSWORD = '{MARKER}';"]),
     res("vault_aws_secret_backend", path="aws", access_key=MARKER, secret_key=MARKER),
     res("vault_aws_secret_backend_role", backend="aws", name="r", policy_document=MARKER),
     res("vault_generic_endpoint", path="sys/policies/acl/g", data_json=MARKER),

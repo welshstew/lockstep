@@ -70,6 +70,20 @@ def test_order_only_matters_in_statements(compare):
     assert fields(out["db/roles/a"]) == {"creation_statements": (["2", "1"], ["1", "2"])}
 
 
+def test_a_credential_in_statements_never_reaches_the_report(compare):
+    s = Source(mounts={"db": {"type": "database"}}, database={
+        ("db", "a"): {"db_name": "pg", "creation_statements": [f"CREATE ROLE x PASSWORD '{MARKER}';"]},
+        ("db", "b"): {"db_name": "pg", "creation_statements": ["CREATE ROLE \"{{name}}\";"]}})
+    a = res("vault_database_secret_backend_role", "a", backend="db", name="a", db_name="pg",
+            creation_statements=[f"CREATE ROLE x PASSWORD '{MARKER}2';"])
+    b = res("vault_database_secret_backend_role", "b", backend="db", name="b", db_name="pg",
+            creation_statements=[f"CREATE ROLE x PASSWORD '{MARKER}';"])
+    out = compare(s, a, b)
+    assert MARKER not in json.dumps(out)
+    assert out["db/roles/a"]["status"] == "not_compared" and "password" in out["db/roles/a"]["reason"]
+    assert fields(out["db/roles/b"]) == {"creation_statements": (["CREATE ROLE x PASSWORD '…';"], ['CREATE ROLE "{{name}}";'])}
+
+
 def test_tuning_is_compared_as_vault_resolves_it(compare):
     s = Source(auth={"up": {"type": "userpass", "config": {"listing_visibility": "unauth"}}},
                auth_tune={"up": {"default_lease_ttl": 2764800, "listing_visibility": "unauth", "passthrough_request_headers": [""]}})

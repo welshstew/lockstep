@@ -93,7 +93,7 @@ export function canOverride(s: SecretDiff, side: Side): boolean {
 export function setKeyValue(cs: Changeset, s: SecretDiff, side: Side, key: string, value: unknown | undefined): Changeset {
   const d = targetDirection(side);
   const e = cs[id(s.path, d)];
-  const set = { ...(e?.set ?? {}) };
+  const set = { ...e?.set };
   if (value === undefined) delete set[key];
   else set[key] = value;
   const keys = e?.keys === "all" && value !== undefined ? explicit(s, d, e) : e?.keys ?? [];
@@ -160,7 +160,7 @@ function stageSecret(cs: Changeset, s: SecretDiff, d: Direction, on: boolean): C
   if (!on) return e ? put(cs, s, d, { ...e, keys: [] }) : cs;
   const back = cs[id(s.path, opposite(d))];
   const next = back ? put(cs, s, opposite(d), { ...back, keys: [] }) : cs;
-  return put(next, s, d, { ...(e ?? {}), keys: "all" });
+  return put(next, s, d, { ...e, keys: "all" });
 }
 
 /** Stage every secret in a list one way, or, if they all are already, unstage them. */

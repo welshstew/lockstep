@@ -28,11 +28,15 @@ def test_export_compare_against_the_file_and_import(page, sandbox, vault_a, vaul
     dl.value.save_as(path)
     assert path.name.endswith(".encrypted.json")
     assert "application-dev-env" not in path.read_text()
-    key = exp.get_by_label("Export key").inner_text()
+    expect(exp.get_by_label("Export key", exact=True)).to_have_text("••••••••••••")  # masked until shown
+    exp.get_by_role("button", name="Show export key").click()
+    key = exp.get_by_label("Export key", exact=True).inner_text()
     assert key.startswith("lsk1.")
+    exp.get_by_role("button", name="Hide export key").click()
+    expect(exp.get_by_label("Export key", exact=True)).not_to_contain_text("lsk1.")
     expect(exp).to_contain_text("2 secrets, 3 keys")
     exp.get_by_role("button", name=re.compile("saved the key")).click()
-    expect(exp.get_by_label("Export key")).to_have_count(0)
+    expect(exp.get_by_label("Export key", exact=True)).to_have_count(0)
     # Vault A allows plain exports (its preset says "export": "any"); Vault B follows the default
     plain = exp.get_by_role("radio", name=re.compile("Nothing \\(plain text\\)"))
     expect(plain).to_be_enabled()
@@ -47,10 +51,10 @@ def test_export_compare_against_the_file_and_import(page, sandbox, vault_a, vaul
     left = side(page, "left")
     left.get_by_role("button", name="Export file").click()
     left.get_by_label("Export file").set_input_files(str(path))
-    left.get_by_label("Export key").fill("lsk1.wrongwrongwrongwrongwrongwrongwrongwrongw")
+    left.get_by_label("Export key", exact=True).fill("lsk1.wrongwrongwrongwrongwrongwrongwrongwrongw")
     left.get_by_role("button", name="Open").click()
     expect(left.locator(".notice.error")).to_contain_text(re.compile("Wrong key|damaged"))
-    left.get_by_label("Export key").fill(key)
+    left.get_by_label("Export key", exact=True).fill(key)
     left.get_by_role("button", name="Open").click()
     expect(left.locator(".file-chip")).to_contain_text(f"Vault A · app-config/{sandbox} · 2 secrets")
     # ⇄ moves the file to the right card and back, and each card follows its selection
@@ -178,7 +182,7 @@ def test_export_with_a_passphrase_and_age_keys(page, sandbox, vault_a, tmp_path)
     f = json.loads(path.read_text())
     assert f["scheme"] == "passphrase" and f["kdf"]["name"] == "argon2id" and "pass-phrase-secret" not in path.read_text()
     expect(exp).to_contain_text("Encrypted with your passphrase")
-    expect(exp.get_by_label("Export key")).to_have_count(0)  # no one-time key to show
+    expect(exp.get_by_label("Export key", exact=True)).to_have_count(0)  # no one-time key to show
 
     # open it as a comparison side: the prompt asks for the passphrase
     page.get_by_role("tab", name="Compare").click()

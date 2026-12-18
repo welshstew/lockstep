@@ -105,7 +105,7 @@ For the UI with hot reload:
 cd frontend && npm install && npm run dev     # http://localhost:5173, proxies /api to :8080
 ```
 
-`npm run build` typechecks (strict TypeScript) and builds.
+`npm run build` typechecks (strict TypeScript) and builds. `npm run lint` runs [oxlint](https://oxc.rs/docs/guide/usage/linter) with React's hook rules (`.oxlintrc.json`; ESLint's TypeScript parser doesn't support TypeScript 7 yet). An `eslint-disable` comment says why after `--`, and one that suppresses nothing fails the lint. `npm test` runs the unit tests (vitest, `src/*.test.ts`). CI runs all three on every pull request.
 
 ### Against OpenBao
 

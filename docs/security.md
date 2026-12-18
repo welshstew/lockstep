@@ -111,5 +111,5 @@ The default policy already allows `sys/internal/ui/mounts` (mount list fallback)
 ## Supply chain
 
 - **Base images:** the app runs on **Red Hat Hardened Images**: distroless, non-root (65532), no shell or package manager. It works with a read-only root filesystem and all capabilities dropped. The system `pip` is removed from the runtime image.
-- **Pinning and signatures:** every base and scanner image is pinned by multi-arch digest. Red Hat images are **signature-verified with cosign** on every scan.
+- **Pinning and signatures:** every base and scanner image is pinned by multi-arch digest. Red Hat images are **signature-verified with cosign** on every scan, against Red Hat's published signing key. Red Hat doesn't record these signatures in the public Rekor transparency log, so the check runs with `--insecure-ignore-tlog`: it proves an image was signed with Red Hat's key, but not when.
 - **Scanning:** each pull request runs Grype and Trivy (image and repository files), pip-audit, npm audit, bandit and gitleaks. It fails on fixable HIGH/CRITICAL findings, and accepted risks must carry an expiry date. A weekly scan repeats this and checks the published image. See [development](development.md#security-scanning).

@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 1.6.0
-appVersion: "1.6.0"
+version: 1.7.0
+appVersion: "1.7.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,18 +17,20 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:1.6.0
+      image: ghcr.io/welshstew/lockstep:1.7.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
-    - kind: added
-      description: "Policies and roles as HCL files and a POSIX sh script that needs only the vault CLI, for places that can't run OpenTofu"
-    - kind: added
-      description: "Promote the policy and role differences between two Vaults as HCL and a script, with optional deletes"
-    - kind: changed
-      description: "Policy builder bundles write roles as lines in apply.sh instead of roles/<mount>/<name>.json"
     - kind: security
-      description: "Base images rebuilt on the latest Red Hat Hardened Images (glibc fix)"
+      description: "Passwords written into database role statements no longer reach config drift reports or stripped state"
+    - kind: added
+      description: "LOCKSTEP_REQUIRE_SIGNED refuses unsigned drift baselines, accepted-drift files and waivers everywhere"
+    - kind: added
+      description: "FORWARDED_ALLOW_IPS sets which proxies the app trusts for X-Forwarded-For"
+    - kind: changed
+      description: "One-time export keys and wrapping tokens are masked until shown"
+    - kind: fixed
+      description: "A tab that fails to render shows a message instead of blanking the page"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

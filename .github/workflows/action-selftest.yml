@@ -33,7 +33,7 @@ permissions:
   pull-requests: write     # the drift comment
 
 env:
-  RELEASE: v0.12.0         # the action and CLI version under test
+  RELEASE: v1.6.0          # the action and CLI version under test: the uses: lines below must match it
   VA: http://127.0.0.1:8200
   VB: http://127.0.0.1:8201
 
@@ -66,6 +66,23 @@ jobs:
           --health-cmd "vault status -address=http://127.0.0.1:8200"
           --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/workflows/action-selftest.yml
+          sparse-checkout-cone-mode: false
+      - name: The release under test is the same everywhere, and the newest
+        env:
+          GH_REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          used=$(grep -oE 'uses: welshstew/lockstep@v[0-9.]+' .github/workflows/action-selftest.yml | sed 's/.*@//' | sort -u | paste -sd' ' -)
+          if [ "$used" != "$RELEASE" ]; then
+            echo "::error::The uses: lines pin $used but RELEASE is $RELEASE: change them together."; exit 1
+          fi
+          newest=$(git ls-remote --tags --refs "$GH_REPO" 'v*' | sed 's#.*/##' | sort -V | tail -1)
+          if [ "$newest" != "$RELEASE" ]; then
+            echo "::warning::RELEASE is $RELEASE but the newest release is $newest: bump this workflow."
+          fi
       - name: Seed both Vaults (KV data, JWT auth for this repository)
         env:
           REPO: ${{ github.repository }}

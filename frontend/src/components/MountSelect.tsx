@@ -34,7 +34,7 @@ export function MountSelect({ connId, mount, onChange, kv1 = false }: Props) {
   const listed = data?.mounts.some((m) => m.path === mount) ?? false;
   const selectValue = manual || (mount && !listed) ? MANUAL : mount ?? "";
 
-  async function useManual() {
+  async function applyManual() {
     const path = manualPath.trim().replace(/^\/+|\/+$/g, "");
     if (!path) return;
     setChecking(true);
@@ -89,8 +89,8 @@ export function MountSelect({ connId, mount, onChange, kv1 = false }: Props) {
           <div className="row">
             <input className="grow" type="text" value={manualPath} placeholder="e.g. app-config"
                    onChange={(e) => setManualPath(e.target.value)}
-                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); useManual(); } }} />
-            <button type="button" className="btn" onClick={useManual} disabled={checking || !manualPath.trim()}>
+                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyManual(); } }} />
+            <button type="button" className="btn" onClick={applyManual} disabled={checking || !manualPath.trim()}>
               {checking && <span className="spinner" />} Use
             </button>
           </div>

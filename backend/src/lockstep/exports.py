@@ -366,16 +366,20 @@ def parse_recipients(items: list[str]) -> list[str]:
     """age public keys (age1…), one per item or per line; `#` comments and blank lines are
     skipped, as in an age recipients file. Returns them normalised and without duplicates."""
     out: list[str] = []
+    n = 0
     for item in items:
         for line in item.splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
+            n += 1
             try:
                 key = str(x25519.Recipient.from_str(line))
-            except pyrage.RecipientError as e:
-                shown = line if len(line) <= 70 else line[:67] + "…"
-                raise ExportError(f"{shown} isn't an age public key (they start with age1): {e}.") from e
+            except pyrage.RecipientError:  # never the line itself: it may be something secret pasted by mistake
+                if line.upper().startswith("AGE-SECRET-KEY-"):
+                    raise ExportError(f"Recipient {n} is an age secret key: give its public key (age1…) instead, "
+                                      "and keep the secret key to yourself.") from None
+                raise ExportError(f"Recipient {n} isn't an age public key (they start with age1).") from None
             if key not in out:
                 out.append(key)
     if not out:

@@ -28,7 +28,7 @@ With [pipx](https://pipx.pypa.io/), which installs the CLI into its own virtual 
 
 ```sh
 # a release (recommended); the CLI is in v0.2.0 and later
-pipx install "git+https://github.com/welshstew/lockstep@v1.6.0#subdirectory=backend"
+pipx install "git+https://github.com/welshstew/lockstep@v1.7.0#subdirectory=backend"
 
 # or the latest code on main
 pipx install "git+https://github.com/welshstew/lockstep#subdirectory=backend"
@@ -39,7 +39,7 @@ lockstep --version
 [uv](https://docs.astral.sh/uv/) works the same way:
 
 ```sh
-uv tool install "git+https://github.com/welshstew/lockstep@v1.6.0#subdirectory=backend"
+uv tool install "git+https://github.com/welshstew/lockstep@v1.7.0#subdirectory=backend"
 ```
 
 To move to another release, run the same command with the new tag and `--force` (`pipx install --force ...`, `uv tool install --force ...`). To remove the CLI, run `pipx uninstall lockstep` or `uv tool uninstall lockstep`.
@@ -48,7 +48,7 @@ If you'd rather use a plain virtual environment:
 
 ```sh
 python3 -m venv ~/.venvs/lockstep
-~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.6.0#subdirectory=backend"
+~/.venvs/lockstep/bin/pip install "git+https://github.com/welshstew/lockstep@v1.7.0#subdirectory=backend"
 ~/.venvs/lockstep/bin/lockstep --help
 ```
 
@@ -62,7 +62,7 @@ Every release image (`ghcr.io/welshstew/lockstep`, v0.2.0 and later, for amd64 a
 docker run --rm -it --entrypoint lockstep \
   -e VAULT_ADDR -e VAULT_TOKEN \
   -v "$PWD:/work" -w /work \
-  ghcr.io/welshstew/lockstep:1.6.0 \
+  ghcr.io/welshstew/lockstep:1.7.0 \
   compare --mount app-config -o report.yaml
 ```
 
@@ -80,7 +80,7 @@ A shell alias makes the image feel like an installed command:
 
 ```sh
 alias lockstep='docker run --rm -it --entrypoint lockstep -e VAULT_ADDR -e VAULT_TOKEN -e VAULT_NAMESPACE \
-  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.6.0'
+  -e LOCKSTEP_LEFT_TOKEN -e LOCKSTEP_RIGHT_TOKEN -v "$PWD:/work" -w /work ghcr.io/welshstew/lockstep:1.7.0'
 ```
 
 ## Logging in
@@ -196,7 +196,7 @@ lockstep compare --left-addr … --right-addr … --mount app-config --prefix se
   - `baseline sign FILE` signs an existing one;
   - `waivers sign FILE` signs a waivers file.
 
-  With `LOCKSTEP_PLAN_TRUSTED_KEYS` set, `compare` checks a signed file. An edited one, or one signed by a key that isn't trusted, exits 2. `--require-signed` refuses unsigned files too. `lockstep matrix --require-signed` does the same for the environments' `accepted:` files. See [sign the baseline](guides/detect-vault-secret-drift-in-ci.md#sign-the-baseline).
+  With `LOCKSTEP_PLAN_TRUSTED_KEYS` set, `compare` checks a signed file. An edited one, or one signed by a key that isn't trusted, exits 2. `--require-signed` refuses unsigned files too. `lockstep matrix --require-signed` does the same for the environments' `accepted:` files. `LOCKSTEP_REQUIRE_SIGNED=true` turns it on for every run, without the flag. See [sign the baseline](guides/detect-vault-secret-drift-in-ci.md#sign-the-baseline).
 
 The summary adds a line like `Drift: 1 new, 4 known (in the baseline), 0 resolved.` and lists what's new. The YAML and JSON reports mark each key `drift: new`, `known` or `waived`, and add a `drift_check` section.
 
@@ -769,7 +769,7 @@ It covers secrets engine mounts, auth methods (with JWT/OIDC and Kubernetes conf
 - **`--only KIND`** (repeatable): `mounts`, `auth`, `policies`, `roles`, `pki`, `database`, `transit` or `system`.
 - **`--ignore PATH`** (repeatable) leaves out a path and everything under it: `pki-dev`, `auth/jwt/role/ci-*`, `policy:test-*`. With `--namespaces`, it applies in every namespace, and `sys/namespaces/team-c` leaves out that namespace and everything in it.
 - **`--namespaces`** (Vault Enterprise, OpenBao) codifies every namespace below the one you're in too, each in a folder of its path (`team-a/`, `team-a/apps/`) with its own state. Each folder's `versions.tf` names its namespace in the provider block; the parent's `namespaces.tf` adopts the namespaces themselves (`vault_namespace`, with their custom metadata). Run `tofu init` and `tofu plan` in each folder. A namespace the token can't list or read is listed in its parent's `README.md`. Audit devices and quotas live in the root namespace only.
-- **Secrets** are never written. A database password, an OIDC client secret or a Kubernetes reviewer token, which Vault doesn't return, becomes a pair of variables for the provider's write-only arguments: until you set them, Vault keeps the secret it has, and OpenTofu never keeps it in state. A database connection with its password inside the URL is left out.
+- **Secrets** are never written. A database password, an OIDC client secret or a Kubernetes reviewer token, which Vault doesn't return, becomes a pair of variables for the provider's write-only arguments: until you set them, Vault keeps the secret it has, and OpenTofu never keeps it in state. A database connection with its password inside the URL, or a database role with one inside its statements, is left out; `config compare --tofu-state` shows such a password as `…`.
 - **Needs** OpenTofu or Terraform 1.11 or newer. The token needs `read` on `sys/mounts` and `sys/auth`, and `list` and `read` on what it codifies (audit devices also need `sudo` on `sys/audit`, and auth methods' tuning `sudo` on `sys/auth/+/tune`). It says which rights were missing.
 
 **Exit codes:** 0 written, 2 error.

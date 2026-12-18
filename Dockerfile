@@ -48,7 +48,8 @@ USER 0
 RUN ["/usr/bin/python3.14", "-c", "import glob,os,shutil; [shutil.rmtree(p) if os.path.isdir(p) else os.remove(p) for p in glob.glob('/usr/lib/python3.14/site-packages/pip*') + glob.glob('/usr/bin/pip*')]"]
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/venv/bin:$PATH \
-    LOCKSTEP_STATIC_DIR=/app/static
+    LOCKSTEP_STATIC_DIR=/app/static \
+    FORWARDED_ALLOW_IPS="*"
 COPY --from=backend-build /opt/venv /opt/venv
 COPY --from=frontend-build /build/dist /app/static
 COPY LICENSE NOTICE /app/
@@ -57,4 +58,4 @@ USER 65532
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s CMD ["python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
 STOPSIGNAL SIGINT
-ENTRYPOINT ["python", "-m", "uvicorn", "lockstep.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*"]
+ENTRYPOINT ["python", "-m", "uvicorn", "lockstep.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers"]
