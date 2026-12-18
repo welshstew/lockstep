@@ -5,6 +5,22 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-18
+
+Namespaces, made visible and exported in full: every connection signed in to a namespace is named with it across the UI, and an OpenTofu download names its namespace in the provider block and can adopt the namespaces above it. Download as OpenTofu can also include userpass users, with a clear warning about what that means for their passwords.
+
+**Upgrading from 1.7:** nothing to change. A configuration codified from a namespace now names it in `versions.tf`, so VAULT_NAMESPACE is no longer needed (and is ignored) when you plan it.
+
+### Added
+- **Download as OpenTofu (`config codify`): userpass users**, as a new kind, `users`, off unless asked for. Vault never returns a password, and the provider needs one for every user, so each gets a password variable with no default. Adopting a user leaves its password alone. Any later change to a user through OpenTofu sets the password given, and the UI and README say so before you download.
+- **Codified from a namespace below the root,** a `namespace-path/` folder adopts that namespace and each one above it, with its own state, for building the configuration on a Vault that doesn't have them yet.
+
+### Changed
+- **Codify names the namespace it was run in** in the top folder's provider block. Before, the provider block was empty and the README asked you to set VAULT_NAMESPACE.
+
+### Fixed
+- **Namespaces are shown wherever a connection is.** A connection signed in to a namespace is named with it ("Vault B · namespace org/team-a") in the Compare connection lists and table headings, Export & import, Matrix, Plans, and the Tools, Policies and Configuration sides, and a badge marks it on the side cards, the Connections pane, Browse and the Matrix columns. Before, two namespaces of one Vault, such as `exampleproduct` and `exampleorg/examplegroup/exampleproduct`, looked the same.
+
 ## [1.7.0] - 2026-12-18
 
 Fixes and hardening from an outside code review: passwords inside database role statements are kept out of reports, trusted proxies are configurable, drift files can be required to be signed everywhere, one-time secrets are masked until shown, and the UI recovers from a tab that fails to render.

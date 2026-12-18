@@ -5,6 +5,8 @@ import { ConnectForm } from "./ConnectForm";
 import { MountSelect } from "./MountSelect";
 import { NamespacePicker } from "./NamespacePicker";
 import { expiry } from "./SideCard";
+import { connName } from "../namespace";
+import { NamespaceBadge } from "./NamespaceBadge";
 
 interface Props {
   config: AppConfig;
@@ -59,7 +61,7 @@ export function ConnectionsPane({ config, connections, onConnected, onDisconnect
             const who = (
               <>
                 <span className={`dot ${c.status}`} title={c.status} />
-                <span className="conn-name"><strong>{c.name}</strong>{c.namespace && <span className="subtle"> · namespace {c.namespace}</span>}</span>
+                <span className="conn-name"><strong>{c.name}</strong> <NamespaceBadge ns={c.namespace} /></span>
                 <span className="conn-user">{c.display_name || c.auth_method} <span className="subtle">via {c.auth_method}</span></span>
                 <span className="subtle conn-meta" title={c.policies.join(", ")}>
                   {policies.length ? `policies: ${policies.join(", ")}` : "default policy only"} · {expiry(c)}
@@ -71,7 +73,7 @@ export function ConnectionsPane({ config, connections, onConnected, onDisconnect
                 <div className="conn-line">
                   {selectable ? (
                     <button type="button" role="radio" aria-checked={chosen} className="conn-pick"
-                            aria-label={`Browse ${c.name} as ${c.display_name || c.auth_method}`} onClick={() => pick(c.id)}>
+                            aria-label={`Browse ${connName(c)} as ${c.display_name || c.auth_method}`} onClick={() => pick(c.id)}>
                       <span className="radio" aria-hidden="true" />{who}
                     </button>
                   ) : <div className="conn-pick static">{who}</div>}
@@ -84,7 +86,7 @@ export function ConnectionsPane({ config, connections, onConnected, onDisconnect
                       <button type="button" className="btn small" onClick={() => setSigningIn(c.preset_id ?? "new")}>Sign in again</button>
                     )}
                     <button type="button" className="btn ghost small" onClick={() => onDisconnect(c.id)}
-                            aria-label={`${c.parent ? "Close" : "Sign out of"} ${c.name}`}
+                            aria-label={`${c.parent ? "Close" : "Sign out of"} ${connName(c)}`}
                             title={c.parent ? "Close this namespace (the sign-in it came from stays)"
                               : c.auth_method === "token" ? "Forget this connection" : "Sign out and revoke the token"}>
                       {c.parent ? "Close" : "Sign out"}

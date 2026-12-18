@@ -5,6 +5,8 @@ import { ConnectForm } from "./ConnectForm";
 import { FileLoader, FileSummary } from "./FileLoader";
 import { MountSelect } from "./MountSelect";
 import { NamespacePicker } from "./NamespacePicker";
+import { connName } from "../namespace";
+import { NamespaceBadge } from "./NamespaceBadge";
 
 interface Props {
   side: "left" | "right";
@@ -57,8 +59,8 @@ function Summary({ conn, file, selection }: { conn: Connection | null; file: Loa
       <span className="who">
         <strong>{conn.display_name || conn.auth_method}</strong>{" "}
         <span className="subtle">via {conn.auth_method} on</span> <strong>{conn.name}</strong>
-        {conn.namespace && <span className="subtle"> · namespace {conn.namespace}</span>}
       </span>
+      <NamespaceBadge ns={conn.namespace} />
       <span className="subtle" title={conn.policies.join(", ")}>
         {policies.length ? `policies: ${policies.join(", ")}` : "default policy only"} · {expiry(conn)}
       </span>
@@ -195,7 +197,7 @@ function VaultSide({ side, config, connections, selection, onChange, onConnected
             <optgroup label="Signed in">
               {connections.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} · {c.display_name || c.auth_method}{c.status !== "ok" ? ` (${c.status})` : ""}
+                  {connName(c)} · {c.display_name || c.auth_method}{c.status !== "ok" ? ` (${c.status})` : ""}
                 </option>
               ))}
             </optgroup>
@@ -230,7 +232,7 @@ function VaultSide({ side, config, connections, selection, onChange, onConnected
           <div className="conn-chip">
             <span className={`dot ${conn.status}`} title={conn.status} />
             <div className="who">
-              <div className="name">{conn.display_name || conn.auth_method}</div>
+              <div className="name">{conn.display_name || conn.auth_method} <NamespaceBadge ns={conn.namespace} /></div>
               <div className="meta" title={conn.policies.join(", ")}>
                 {conn.policies.filter((p) => p !== "default").join(", ") || "default"} · {expiry(conn)}
               </div>

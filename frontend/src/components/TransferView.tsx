@@ -13,6 +13,7 @@ import { MaskedSecret } from "./MaskedSecret";
 type VaultSide = { conn_id: string; mount: string; prefix: string };
 export interface SideOption {
   side: "left" | "right"; label: string; ref: VaultSide | null; exportMode?: "any" | "encrypted" | "off";
+  namespace?: string | null; // the connection's namespace (Vault Enterprise, OpenBao)
   exportProtection?: ExportProtection[]; // how an encrypted export from here may be protected
 }
 
@@ -473,7 +474,7 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
       )}
       {vfile && (
         <>
-          <p className="subtle">A Vault export names its own mounts: the side’s mount is ignored, and each mount goes where the table says. Namespaces are relative to the one you signed in to; Lockstep never creates namespaces.</p>
+          <p className="subtle">A Vault export names its own mounts: the side’s mount is ignored, and each mount goes where the table says. Namespaces are relative to the one you signed in to{target?.namespace ? <> (<span className="mono">{target.namespace}</span>)</> : ""}; Lockstep never creates namespaces.</p>
           <table className="vx-picks">
             <thead><tr><th>Import</th><th>From the file</th><th>Into namespace</th><th>Into mount</th></tr></thead>
             <tbody>
@@ -484,7 +485,7 @@ function ImportPanel({ reveal, files, onFile, sides }: Props) {
                   <tr key={src} className={p.on ? "" : "off"}>
                     <td><input type="checkbox" checked={p.on} aria-label={`Import ${src}`} onChange={(e) => setPick(i, { on: e.target.checked })} /></td>
                     <td><span className="mono">{src}</span> <span className="subtle">KV v{sec.kv_version} · {plural(sec.export.secrets.length, "secret")}</span></td>
-                    <td><input className="mono narrow" type="text" value={p.target_namespace} disabled={!p.on} placeholder="(the one you signed in to)"
+                    <td><input className="mono narrow" type="text" value={p.target_namespace} disabled={!p.on} placeholder={target?.namespace ? `(${target.namespace})` : "(the one you signed in to)"}
                                aria-label={`Target namespace for ${src}`} onChange={(e) => setPick(i, { target_namespace: e.target.value })} /></td>
                     <td><input className="mono" type="text" value={p.target_mount} disabled={!p.on}
                                aria-label={`Target mount for ${src}`} onChange={(e) => setPick(i, { target_mount: e.target.value })} /></td>

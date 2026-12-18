@@ -297,7 +297,7 @@ def test_each_child_namespace_gets_a_folder_with_its_namespace_in_the_provider()
     assert 'namespace = "team-a"' in out["team-a/versions.tf"]
     assert 'namespace = "team-a/apps"' in out["team-a/apps/versions.tf"]
     assert 'path = "kv"' in out["team-a/mounts.tf"] and "team-a/apps/policies.tf" in out
-    assert "VAULT_NAMESPACE" not in out["team-a/README.md"] and "team-a/apps" in out["team-a/apps/README.md"]
+    assert "VAULT_NAMESPACE=" not in out["team-a/README.md"] and "team-a/apps" in out["team-a/apps/README.md"]
     assert "`team-a/`" in out["README.md"] and "`team-a/apps/`" in out["README.md"]
 
 
@@ -338,3 +338,118 @@ def test_a_namespace_that_couldnt_be_read_is_still_adopted_and_said_so():
     assert "namespaces.tf" in out and not any(f.startswith("team-a/") for f in out)
     assert t.missing == ["team-a/: read on sys/mounts and sys/auth"]
     assert "team-a/: read on sys/mounts and sys/auth" in out["README.md"]
+
+
+# --------------------------------------------------------------------------- the namespace codified from
+
+
+def test_the_namespace_codified_from_is_named_in_the_provider():
+    out = tree(Space(namespace="org/group/product", source=Source(mounts={"kv": {"type": "kv"}})))
+    assert 'provider "vault" {\n  namespace = "org/group/product"\n}' in out["versions.tf"]
+    assert "VAULT_NAMESPACE=" not in out["README.md"] and "org/group/product" in out["README.md"]
+
+
+def test_a_nested_namespace_gets_a_folder_that_adopts_it_and_the_namespaces_above():
+    out = tree(Space(namespace="org/group/product", source=Source(mounts={"kv": {"type": "kv"}}),
+                     parents=[("org", {"owner": "platform"}), ("org/group", None), ("org/group/product", {})]))
+    v, ns, imp = (out[f"namespace-path/{f}"] for f in ("versions.tf", "namespaces.tf", "imports.tf"))
+    assert 'provider "vault" {}' in v
+    assert 'alias     = "org"\n  namespace = "org"' in v and 'alias     = "org_group"\n  namespace = "org/group"' in v
+    assert ns.count('resource "vault_namespace"') == 3 and ns.count("prevent_destroy = true") == 3
+    assert 'resource "vault_namespace" "org" {\n  path = "org"\n  custom_metadata = {\n    "owner" = "platform"\n  }' in ns
+    group = ns.split('"vault_namespace" "org_group"')[1].split("\nresource")[0]
+    assert "provider   = vault.org" in group and "depends_on = [vault_namespace.org]" in group
+    assert 'path       = "group"' in group and "custom_metadata" not in group  # unread: left as it is
+    product = ns.split('"vault_namespace" "org_group_product"')[1]
+    assert "provider   = vault.org_group" in product and 'path       = "product"' in product
+    assert 'to       = vault_namespace.org_group\n  id       = "group"\n  provider = vault.org' in imp
+    assert 'to = vault_namespace.org\n  id = "org"' in imp
+    readme = out["namespace-path/README.md"]
+    assert "before" in readme and "own state" in readme and "org/group" in readme
+    assert "`namespace-path/`" in out["README.md"]
+
+
+def test_the_root_namespace_and_a_top_level_one_get_no_folder_of_parents():
+    kv = Source(mounts={"kv": {"type": "kv"}})
+    assert not any(f.startswith("namespace-path/") for f in tree(Space(source=kv)))
+    out = tree(Space(namespace="team-a", source=kv, parents=[("team-a", {})]))
+    assert "namespace-path/namespaces.tf" in out and "alias" not in out["namespace-path/versions.tf"]
+
+
+class FakeVault:
+    """A client in one namespace, answering GET sys/namespaces/<child> from `known`."""
+
+    def __init__(self, ns: str, known: dict[str, dict | None]):
+        self.ns, self.known = ns, known
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return None
+
+    async def request(self, method: str, path: str) -> dict:
+        from lockstep.vault import VaultError
+        if path in ("sys/mounts", "sys/auth"):
+            return {"data": {}}
+        if method == "GET" and path.startswith("sys/namespaces/"):
+            full = codify._join(self.ns, path.removeprefix("sys/namespaces/"))
+            if self.known.get(full) is None:
+                raise VaultError(403, "permission denied")
+            return {"data": {"custom_metadata": self.known[full]}}
+        raise VaultError(404, "")
+
+
+async def test_reading_a_nested_namespace_reads_the_ones_above_where_it_can():
+    known = {"org": {"owner": "platform"}, "org/group": None, "org/group/product": {}}
+    spaces = await codify.read_spaces(FakeVault("org/group/product", known), lambda ns: FakeVault(ns, known),
+                                      base="org/group/product")
+    assert spaces[0].parents == [("org", {"owner": "platform"}), ("org/group", None), ("org/group/product", {})]
+    spaces = await codify.read_spaces(FakeVault("", known), lambda ns: FakeVault(ns, known))
+    assert spaces[0].parents == []
+
+
+# --------------------------------------------------------------------------- userpass users
+
+
+def userpass() -> Source:
+    return Source(auth={"up": {"type": "userpass"}}, users={
+        ("up", "alice"): {"token_policies": ["b", "a"], "token_ttl": 3600, "token_type": "default", "token_bound_cidrs": ["10.0.0.1"]},
+        ("up", "bob"): {"policies": ["x"]}})
+
+
+def test_userpass_users_are_left_out_unless_asked_for():
+    c = codify.codify(userpass())
+    assert not any(r.type == "vault_userpass_auth_backend_user" for r in c.resources)
+    assert any(x["path"] == "auth/up/" and "users" in x["reason"] for x in c.left_out)
+
+
+def test_userpass_users_are_written_with_a_password_variable_each():
+    c = codify.codify(userpass(), {"auth", "users"})
+    out = codify.files(c)
+    alice = out["users.tf"].split('"vault_userpass_auth_backend_user" "up_alice"')[1].split("\nresource")[0]
+    assert "mount               = vault_auth_backend.up.path" in alice and 'username            = "alice"' in alice
+    assert 'token_bound_cidrs   = ["10.0.0.1"]' in alice  # as Vault has it, unlike a role's
+    assert 'token_policies      = ["a", "b"]' in alice and "token_ttl           = 3600" in alice and "token_type" not in alice
+    assert "password_wo         = var.auth_up_alice_password" in alice
+    assert "password_wo_version = var.auth_up_alice_password_version" in alice
+    assert 'id = "auth/up/users/alice"' in out["imports.tf"] and 'token_policies      = ["x"]' in out["users.tf"]
+    assert not any(x["path"] == "auth/up/" for x in c.left_out)
+    v = out["variables.tf"].split('variable "auth_up_alice_password" {')[1].split("}")[0]
+    assert "default" not in v and "sensitive   = true" in v and "ephemeral   = true" in v
+    readme = out["README.md"]
+    assert "## Userpass users" in readme and "resets" in readme and "auth_up_alice_password" in readme
+    assert c.counts["users"] == 2
+
+
+def test_users_without_their_method_name_the_mount():
+    assert 'mount               = "up"' in codify.files(codify.codify(userpass(), {"users"}))["users.tf"]
+
+
+def test_api_reads_userpass_users_when_asked(client):
+    conn = connect(client)
+    out = client.post("/api/config/codify", json={"conn_id": conn, "kinds": ["auth", "users"]}).json()
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(out["zip"]))) as z:
+        users, imports = (z.read(f"opentofu/{f}.tf").decode() for f in ("users", "imports"))
+    assert 'id = "auth/userpass/users/carol"' in imports and "vault_userpass_auth_backend_user" in users and out["counts"]["users"] >= 1
+    assert "users" not in client.post("/api/config/codify", json={"conn_id": conn}).json()["counts"]

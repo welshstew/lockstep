@@ -84,7 +84,9 @@ def add_parsers(sub) -> None:
                                     "becomes a variable. Exit codes: 0 written, 2 error.")
     t.add_argument("--out", required=True, metavar="PATH",
                    help="a new or empty directory, a file ending in .zip, or - for a zip on standard output")
-    t.add_argument("--only", action="append", default=[], choices=codify.KINDS, help="only these; repeatable")
+    t.add_argument("--only", action="append", default=[], choices=codify.KINDS,
+                   help="only these; repeatable. Without it, everything but users (userpass users: see README.md "
+                        "for what they mean for passwords)")
     t.add_argument("--ignore", action="append", default=[], metavar="PATH",
                    help="leave out this path and everything under it (* patterns): pki-dev, auth/jwt/role/ci-*, "
                         "policy:test-*, sys/namespaces/team-c; repeatable")

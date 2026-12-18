@@ -24,6 +24,7 @@ import { SideCard } from "./components/SideCard";
 import { TabStrip } from "./components/TabStrip";
 import { TransferView } from "./components/TransferView";
 import type { AppConfig, CompareResult, Connection, LoadedFile, MfaConstraint, Profile, ProfileRules, SideSelection } from "./types";
+import { connName } from "./namespace";
 
 const EMPTY: SideSelection = { connId: null, mount: null, prefix: "" };
 const STORE_KEY = "lockstep.sides";
@@ -242,7 +243,7 @@ export function App() {
     const f = fileOf(s);
     if (f) return `${f.name}${s.prefix ? `/${s.prefix.replace(/^\/+|\/+$/g, "")}` : ""}`;
     const c = connections.find((x) => x.id === s.connId);
-    return c ? `${c.name} · ${s.mount ?? "?"}${s.prefix ? `/${s.prefix.replace(/^\/+|\/+$/g, "")}` : ""}` : "";
+    return c ? `${connName(c)} · ${s.mount ?? "?"}${s.prefix ? `/${s.prefix.replace(/^\/+|\/+$/g, "")}` : ""}` : "";
   };
 
   const ready = sides.every((s) => fileOf(s) || (s.connId && s.mount));
@@ -356,19 +357,19 @@ export function App() {
       {view === "tools" ? (
         <ToolsView sides={Object.fromEntries(sides.flatMap((s, i) => {
           const c = !s.fileId && connections.find((x) => x.id === s.connId);
-          return c ? [[i === 0 ? "left" : "right", { conn_id: c.id, label: c.name }]] : [];
+          return c ? [[i === 0 ? "left" : "right", { conn_id: c.id, label: connName(c) }]] : [];
         }))} readOnly={!!config.read_only} allowClipboard={config.allow_clipboard !== false} />
       ) : view === "config" ? (
         <ConfigView canApply={!!config.policy_apply} sides={Object.fromEntries(sides.flatMap((s, i) => {
           const c = !s.fileId && connections.find((x) => x.id === s.connId);
-          return c ? [[i === 0 ? "left" : "right", { conn_id: c.id, label: c.name }]] : [];
+          return c ? [[i === 0 ? "left" : "right", { conn_id: c.id, label: connName(c) }]] : [];
         }))} />
       ) : view === "browse" ? (
         <BrowseView config={config} reveal={reveal} onInspect={setInspecting}
           target={(() => {
             const c = connections.find((x) => x.id === browsing.connId);
             return c && browsing.mount ? {
-              conn_id: c.id, mount: browsing.mount, prefix: browsing.prefix, label: label(browsing),
+              conn_id: c.id, mount: browsing.mount, prefix: browsing.prefix, label: label(browsing), namespace: c.namespace,
               writes: c.writes, destroy: c.destroy, export: c.export,
               url: c.url ?? config.presets.find((p) => p.id === c.preset_id)?.browser_url,
             } : null;
@@ -394,12 +395,13 @@ export function App() {
             ? [{ side: i === 0 ? "left" : "right", conn_id: s.connId, mount: s.mount, prefix: s.prefix, label: label(s) }] : []))}
           sides={Object.fromEntries(sides.flatMap((s, i) => {
             const c = !s.fileId && connections.find((x) => x.id === s.connId);
-            return c ? [[i === 0 ? "left" : "right", { conn_id: c.id, label: c.name }]] : [];
+            return c ? [[i === 0 ? "left" : "right", { conn_id: c.id, label: connName(c) }]] : [];
           }))} />
       ) : view === "transfer" ? (
         <TransferView config={config} reveal={reveal} files={files} onFile={addFile}
                       sides={sides.map((s, i) => ({ side: i === 0 ? "left" as const : "right" as const, label: label(s),
                         ref: s.connId && s.mount && !s.fileId && s.kvVersion !== "1" ? { conn_id: s.connId, mount: s.mount, prefix: s.prefix } : null,
+                        namespace: connections.find((c) => c.id === s.connId)?.namespace ?? null,
                         exportMode: connections.find((c) => c.id === s.connId)?.export,
                         exportProtection: connections.find((c) => c.id === s.connId)?.export_protection }))}
                       profiles={[...sharedProfiles, ...personal]} />

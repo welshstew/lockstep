@@ -2,8 +2,8 @@ apiVersion: v2
 name: lockstep
 description: Compare, inspect and sync KV secrets across HashiCorp Vault and OpenBao clusters.
 type: application
-version: 1.7.0
-appVersion: "1.7.0"
+version: 1.8.0
+appVersion: "1.8.0"
 kubeVersion: ">=1.27.0-0"
 keywords: [vault, hashicorp-vault, openbao, secrets, kv, compare, sync, certificates]
 icon: https://getlockstep.cloud/icon.svg
@@ -17,20 +17,18 @@ annotations:
   # The image this chart version runs: update with every release (scripts/check-version.sh checks it)
   artifacthub.io/images: |
     - name: lockstep
-      image: ghcr.io/welshstew/lockstep:1.7.0
+      image: ghcr.io/welshstew/lockstep:1.8.0
       platforms: [linux/amd64, linux/arm64]
   # What changed in this chart version, shown on Artifact Hub: rewrite for every release
   artifacthub.io/changes: |
-    - kind: security
-      description: "Passwords written into database role statements no longer reach config drift reports or stripped state"
     - kind: added
-      description: "LOCKSTEP_REQUIRE_SIGNED refuses unsigned drift baselines, accepted-drift files and waivers everywhere"
+      description: "Download as OpenTofu can include userpass users, each with a password variable, and warns what that means for their passwords"
     - kind: added
-      description: "FORWARDED_ALLOW_IPS sets which proxies the app trusts for X-Forwarded-For"
+      description: "Codifying a nested namespace adds a namespace-path folder that adopts it and the namespaces above it"
     - kind: changed
-      description: "One-time export keys and wrapping tokens are masked until shown"
+      description: "Codify names the namespace it was run in in the provider block"
     - kind: fixed
-      description: "A tab that fails to render shows a message instead of blanking the page"
+      description: "A connection's namespace is shown wherever the connection is, so two namespaces of one Vault can be told apart"
   artifacthub.io/links: |
     - name: Website
       url: https://getlockstep.cloud

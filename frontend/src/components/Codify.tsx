@@ -6,8 +6,10 @@ import type { CompareSides } from "./PolicyCompare";
 const KINDS: [string, string][] = [
   ["mounts", "Secrets engines"], ["auth", "Auth methods"], ["policies", "Policies"], ["roles", "Auth roles"],
   ["pki", "PKI roles"], ["database", "Database connections and roles"], ["transit", "Transit keys"],
-  ["system", "System settings and groups"],
+  ["system", "System settings and groups"], ["users", "Userpass users"],
 ];
+/** Ticked to begin with: userpass users only when asked for, for what they mean for passwords */
+const DEFAULT_KINDS = KINDS.map(([k]) => k).filter((k) => k !== "users");
 const COUNTED: [string, string][] = [...KINDS, ["namespaces", "Namespaces"]];
 
 function save(base64: string, name: string) {
@@ -22,7 +24,7 @@ function save(base64: string, name: string) {
 export function Codify({ sides }: { sides: CompareSides }) {
   const [open, setOpen] = useState(false);
   const [side, setSide] = useState<"left" | "right">("left");
-  const [kinds, setKinds] = useState<Set<string>>(new Set(KINDS.map(([k]) => k)));
+  const [kinds, setKinds] = useState<Set<string>>(new Set(DEFAULT_KINDS));
   const [ignore, setIgnore] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +84,15 @@ export function Codify({ sides }: { sides: CompareSides }) {
                 const n = new Set(old); if (e.target.checked) n.add(k); else n.delete(k); return n; })} /> {l}</label>
             ))}
           </div>
+          {kinds.has("users") && (
+            <div className="notice warn" role="note">
+              <strong>Userpass users and their passwords.</strong> Vault never returns a password, so none is in the download, and
+              OpenTofu needs one for every user: <span className="mono">tofu plan</span> asks for each. Adopting a user doesn’t change
+              its password. But any later change to a user through OpenTofu also sets its password to the one given, so give the real
+              one, or a new one you mean to set. That includes the user you sign in with, if it’s in this method: deleting its block
+              deletes the user. <span className="mono">README.md</span> says more.
+            </div>
+          )}
           {children && (
             <label className="inline-check"><input type="checkbox" checked={withChildren} onChange={(e) => setWithChildren(e.target.checked)} />
               {" "}Include child namespaces <span className="subtle">(each in a folder of its own, with its own state; leave one out with <span className="mono">sys/namespaces/team-a</span>)</span></label>

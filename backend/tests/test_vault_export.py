@@ -300,9 +300,10 @@ async def test_denied_mount_is_recorded(vx_mounts):
 @pytest.mark.skipif(not has_namespaces_b(), reason="Vault B has no namespaces (run make test-openbao)")
 async def test_namespaces_walked_recursively(vaults):
     d = await build(vaults[1], "root-b", ["app-config"], namespaces=True)
-    assert {(x.namespace, x.mount) for x in d.sections} == {("", "app-config"), ("team-a", "app-config"),
-                                                            ("team-a/apps", "app-config"), ("team-c", "app-config")}
-    assert {x.export.source.namespace for x in d.sections} == {None, "team-a", "team-a/apps", "team-c"}
+    spaces = ["team-a", "team-a/apps", "team-c", "exampleproduct", "exampleorg", "exampleorg/examplegroup",
+              "exampleorg/examplegroup/exampleproduct"]  # three deep, in the seed
+    assert {(x.namespace, x.mount) for x in d.sections} == {("", "app-config"), *((ns, "app-config") for ns in spaces)}
+    assert {x.export.source.namespace for x in d.sections} == {None, *spaces}
 
 
 # --------------------------------------------------------------------------- lockstep export

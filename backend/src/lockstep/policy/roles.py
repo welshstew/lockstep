@@ -83,7 +83,11 @@ def seconds(v: Any) -> Any:
 
 def normalise(kind: Kind, role: dict[str, Any]) -> dict[str, Any]:
     """The role's meaningful fields: defaults left out, lists sorted, durations in seconds."""
-    known = FIELDS[kind]
+    return normalise_fields(FIELDS[kind], role)
+
+
+def normalise_fields(known: dict[str, Any], role: dict[str, Any]) -> dict[str, Any]:
+    """`normalise` for the fields in `known` (name -> default): a userpass user takes TOKEN_FIELDS."""
     out: dict[str, Any] = {}
     data = dict(role)
     if "policies" in data and not data.get("token_policies"):

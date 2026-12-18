@@ -7,7 +7,9 @@
     codify_check.py namespaces      give it namespaces (team-a, team-a/apps, team-c) with objects in each;
                                     prints "namespaces ready", or "no namespaces" on a Vault without them
 
-A zip from `codify --namespaces` has a folder for each namespace: every one is planned (and applied).
+A zip from `codify --namespaces` has a folder for each namespace: every one is planned (and applied),
+and so is the namespace-path folder of one codified from a namespace below the root. Each userpass
+password variable gets a stand-in value: importing a user doesn't send it.
 
 VAULT_ADDR and VAULT_TOKEN say which Vault. `apply` writes nothing to Vault when the plan is clean,
 and refuses to run otherwise.
@@ -17,6 +19,7 @@ import base64
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,6 +90,10 @@ FIXTURE: list[tuple[str, dict]] = [
     ("sys/auth/up", {"type": "userpass", "config": {"listing_visibility": "unauth"}}),
     ("sys/auth/up/tune", {k: [""] for k in (  # as the provider writes the lists it leaves unset
         "audit_non_hmac_request_keys", "audit_non_hmac_response_keys", "passthrough_request_headers", "allowed_response_headers")}),
+    # userpass users (codify --only users): the password must never reach a file or the state
+    ("auth/up/users/alice", {"password": MARKER, "token_policies": ["b", "a"], "token_ttl": "1h",
+                             "token_bound_cidrs": ["10.0.0.1"], "token_type": "service"}),
+    ("auth/up/users/bob", {"password": MARKER}),
     ("sys/auth/tuned", {"type": "userpass", "local": True, "config": {
         "token_type": "batch", "audit_non_hmac_request_keys": ["b", "a"], "default_lease_ttl": "90s", "max_lease_ttl": "2h"}}),
     ("sys/auth/ldap", {"type": "ldap"}), ("sys/auth/cert", {"type": "cert"}), ("sys/auth/github", {"type": "github"}),
@@ -245,6 +252,13 @@ def check(apply: bool) -> None:
             check_folder(folder, apply, top=folder == Path(tmp))
 
 
+def vars_tf(folder: Path) -> str:
+    f = folder / "variables.tf"
+    text = f.read_text() if f.exists() else ""
+    # only those without a default
+    return "".join(b for b in re.findall(r'^variable "[^"]+" \{\n(?:.*\n)*?^\}\n', text, re.M) if "default" not in b)
+
+
 def check_folder(tmp: Path, apply: bool, top: bool) -> None:
     def tofu(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
         r = subprocess.run(["tofu", f"-chdir={tmp}", *args], text=True, capture_output=True)
@@ -256,6 +270,9 @@ def check_folder(tmp: Path, apply: bool, top: bool) -> None:
     if fmt.stdout.strip():
         sys.exit(f"not formatted as tofu fmt does: {fmt.stdout}")
     tofu("init", "-no-color")
+    # userpass passwords have no default; importing doesn't send them, so any value does
+    for name in re.findall(r'^variable "(\w+)"', vars_tf(tmp), re.M):
+        os.environ[f"TF_VAR_{name}"] = "stand-in-password"
     tofu("plan", "-no-color", "-input=false", "-out=plan.out")
     changes = json.loads(tofu("show", "-json", "plan.out").stdout)["resource_changes"]
     dirty = 0

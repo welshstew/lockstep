@@ -15,10 +15,18 @@ token. Each becomes a pair of variables feeding the provider's write-only argume
 keeps the secret it has. Write-only arguments need OpenTofu or Terraform 1.11. No value Vault does
 return that could hold a secret is ever written to a file.
 
-Namespaces (Vault Enterprise, OpenBao): `read_spaces()` reads the namespaces below too, and
-`codify_spaces()` gives each a folder of its path with the provider set to that namespace, its own
-state, and a `vault_namespace` in the parent that adopts it. Importing a resource into a namespace
-goes through the provider's namespace, so one configuration can't adopt several namespaces at once.
+Namespaces (Vault Enterprise, OpenBao): the provider block names the namespace codified from.
+`read_spaces()` reads the namespaces below too, and `codify_spaces()` gives each a folder of its path
+with the provider set to that namespace, its own state, and a `vault_namespace` in the parent that
+adopts it. Importing a resource into a namespace goes through the provider's namespace, so one
+configuration can't adopt several namespaces at once. Codified from a namespace below the root, a
+`namespace-path/` folder adopts it and each namespace above it, with a provider for each level: on
+a new Vault it's applied first, and it's left out where another configuration owns those namespaces.
+
+Userpass users (the `users` kind, only when asked for): Vault never returns a password, and the
+provider needs one for every user and sends it with any change to the user. So each user gets a
+password variable without a default: adopting changes nothing, but a later change to a user sets
+the password given. The README says so.
 
 See docs/proposals/opentofu-state-and-codify.md.
 """
@@ -36,10 +44,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .policy.compare import _regex
-from .policy.roles import TF_RESOURCE, kind_of, normalise, seconds
+from .policy.roles import TF_RESOURCE, TOKEN_FIELDS, kind_of, normalise, normalise_fields, seconds
 from .vault import VaultClient, VaultError, _q
 
-KINDS = ("mounts", "auth", "policies", "roles", "pki", "database", "transit", "system")
+KINDS = ("mounts", "auth", "policies", "roles", "pki", "database", "transit", "system", "users")
+DEFAULT_KINDS = frozenset(KINDS) - {"users"}  # userpass users only when asked for: see the passwords above
 PROVIDER = "~> 5.10"
 TOOL_VERSION = ">= 1.11.0"  # write-only arguments, ephemeral variables
 MAX_NAMES = 5000
@@ -73,6 +82,7 @@ class Source:
     database: dict[tuple[str, str], dict] = field(default_factory=dict)
     transit: dict[tuple[str, str], dict] = field(default_factory=dict)
     system: dict[str, dict] = field(default_factory=dict)  # by path: "sys/quotas/rate-limit/api", "identity/group/ops"
+    users: dict[tuple[str, str], dict] = field(default_factory=dict)  # userpass: (mount, username)
     missing: list[str] = field(default_factory=list)
 
 
@@ -81,7 +91,7 @@ def _path(*parts: str) -> str:
 
 
 async def read(v: VaultClient, kinds: set[str] | None = None) -> Source:
-    want = kinds or set(KINDS)
+    want = kinds or set(DEFAULT_KINDS)
     s = Source()
     sem = asyncio.Semaphore(16)
 
@@ -162,6 +172,8 @@ async def read(v: VaultClient, kinds: set[str] | None = None) -> Source:
             jobs.append(auth_details(p, t))
         if kind_of(t) and "roles" in want:
             jobs.append(each(f"auth/{_path(p)}/role", s.roles, p))
+        if t == "userpass" and "users" in want:
+            jobs.append(each(f"auth/{_path(p)}/users", s.users, p))
     if "policies" in want:
         jobs.append(policies())
     if "system" in want:
@@ -181,6 +193,9 @@ class Space:
     source: Source | None = None  # None: couldn't be read
     children: dict[str, dict] = field(default_factory=dict)  # direct child name -> its custom metadata
     missing: list[str] = field(default_factory=list)
+    # The namespace codified from, when below the root, and each one above it, from the top:
+    # (full path, custom metadata, or None where it couldn't be read)
+    parents: list[tuple[str, dict | None]] = field(default_factory=list)
 
 
 def _join(*parts: str | None) -> str:
@@ -232,6 +247,23 @@ async def read_spaces(v: VaultClient, open_namespace: Callable[[str], VaultClien
                 await visit(_join(path, name), child)
 
     await visit("", v)
+    out[0].parents = await _read_parents(base or "", open_namespace)
+    return out
+
+
+async def _read_parents(base: str, open_namespace: Callable[[str], VaultClient]) -> list[tuple[str, dict | None]]:
+    """Each namespace on the way down to `base`, and its custom metadata where the token can read it
+    (a token from inside a namespace usually can't see the ones above)."""
+    parts = [p for p in base.split("/") if p]
+    out: list[tuple[str, dict | None]] = []
+    for i, name in enumerate(parts):
+        meta: dict | None = None
+        try:
+            async with open_namespace("/".join(parts[:i])) as up:
+                meta = dict(((await up.request("GET", f"sys/namespaces/{_path(name)}")).get("data") or {}).get("custom_metadata") or {})
+        except VaultError:
+            pass
+        out.append(("/".join(parts[: i + 1]), meta))
     return out
 
 
@@ -415,7 +447,8 @@ QUOTA_FIELDS: dict[str, Any] = {"rate": None, "max_leases": None, "path": "", "r
 # What of each engine or method this doesn't cover, for the README
 _ENGINE_REST = {"kv": "its secrets, and KV settings such as versions kept",
                 "pki": "issuers, keys, and URL, CRL and ACME settings", "database": "static roles"}
-_AUTH_REST = {"jwt": "", "oidc": "", "kubernetes": "", "approle": "secret IDs"}
+_AUTH_REST = {"jwt": "", "oidc": "", "kubernetes": "", "approle": "secret IDs",
+              "userpass": "its users (asked for separately, as Userpass users)"}
 
 
 @dataclass
@@ -428,6 +461,7 @@ class Resource:
     attrs: Attrs
     protect: bool = False  # prevent_destroy: destroying it loses data
     unread: str = ""  # an argument the provider doesn't read back on import
+    provider: str = ""  # an aliased provider: "vault.org"
 
     @property
     def address(self) -> str:
@@ -444,13 +478,17 @@ class Resource:
         return f'resource "{self.type}" "{self.name}" {{\n{body}\n}}\n'
 
     def import_hcl(self) -> str:
-        return f"import {{\n  to = {self.address}\n  id = {literal(self.import_id)}\n}}\n"
+        attrs: Attrs = [("to", Ref(self.address)), ("id", self.import_id)]
+        if self.provider:
+            attrs.append(("provider", Ref(self.provider)))
+        return f"import {{\n{_body(attrs)}\n}}\n"
 
 
 @dataclass
 class Secret:
     variable: str
     description: str
+    required: bool = False  # no default: a plan asks for it (a userpass password)
 
 
 @dataclass
@@ -493,7 +531,7 @@ def ignorer(patterns: list[str]) -> Callable[[str], bool]:
 
 def codify(s: Source, kinds: set[str] | None = None, ignore: list[str] | None = None) -> Codified:
     from .api.vaultconfig import sensitive  # which imports this module
-    want = kinds or set(KINDS)
+    want = kinds or set(DEFAULT_KINDS)
     out = Codified(missing=list(s.missing))
     taken: set[tuple[str, str]] = set()
     refs: dict[tuple[str, str], Ref] = {}  # ("mount" | "auth", path) -> the resource's path attribute
@@ -512,13 +550,13 @@ def codify(s: Source, kinds: set[str] | None = None, ignore: list[str] | None = 
     def leave(path: str, reason: str) -> None:
         out.left_out.append({"path": path, "reason": reason})
 
-    def secret(label: str, what: str, argument: str) -> Attrs:
+    def secret(label: str, what: str, argument: str, required: bool = False) -> Attrs:
         """A pair of variables for a secret Vault doesn't return, and the arguments they feed."""
         base = name = _tf_name(label)
         n = 2
         while any(x.variable == name for x in out.secrets):
             name, n = f"{base}_{n}", n + 1
-        out.secrets.append(Secret(name, what))
+        out.secrets.append(Secret(name, what, required))
         return [(argument, Ref(f"var.{name}")), (f"{argument}_version", Ref(f"var.{name}_version"))]
 
     def backend(area: str, path: str) -> Any:
@@ -593,6 +631,8 @@ def codify(s: Source, kinds: set[str] | None = None, ignore: list[str] | None = 
                 k8s += secret(f"auth_{path}_reviewer_jwt", f"Token reviewer JWT of auth/{path}", "token_reviewer_jwt_wo")
             add("auth", f"auth/{path}/config", "vault_kubernetes_auth_backend_config", path, f"auth/{path}/config", k8s)
         rest = _AUTH_REST.get(t, "its configuration, users, groups and roles")
+        if t == "userpass" and "users" in want:
+            rest = ""
         if rest:
             leave(f"auth/{path}/", f"{t}: {rest}")
 
@@ -615,6 +655,17 @@ def codify(s: Source, kinds: set[str] | None = None, ignore: list[str] | None = 
                 v = [_cidr(x) for x in v]
             attrs.append((k, v))
         add("roles", f"auth/{path}/role/{name}", TF_RESOURCE[kind], f"{path}_{name}", f"auth/{path}/role/{name}", attrs)
+
+    # Userpass users: a password variable each, which the provider needs (see the module's docstring)
+    for (path, name), user in sorted(s.users.items()):
+        if "users" not in want or ignored(f"auth/{path}/users/{name}"):
+            continue
+        attrs = [("mount", backend("auth", path)), ("username", name)]
+        attrs += normalise_fields(TOKEN_FIELDS, user).items()  # CIDRs as Vault has them: this provider reads them back so
+        _set(attrs, "alias_metadata", dict(sorted((user.get("alias_metadata") or {}).items())))
+        attrs += secret(f"auth_{path}_{name}_password", f"Password of {name} in auth/{path}", "password_wo", required=True)
+        add("users", f"auth/{path}/users/{name}", "vault_userpass_auth_backend_user", f"{path}_{name}",
+            f"auth/{path}/users/{name}", attrs)
 
     # PKI roles
     for (path, name), role in sorted(s.pki.items()):
@@ -810,19 +861,16 @@ def duration(n: int) -> str:
 # --------------------------------------------------------------------------- files
 
 _FILES = {"mounts": "mounts.tf", "auth": "auth.tf", "policies": "policies.tf", "roles": "roles.tf",
-          "pki": "pki.tf", "database": "database.tf", "transit": "transit.tf", "system": "system.tf",
-          "namespaces": "namespaces.tf"}
+          "users": "users.tf", "pki": "pki.tf", "database": "database.tf", "transit": "transit.tf",
+          "system": "system.tf", "namespaces": "namespaces.tf"}
 LABELS = {"mounts": "Secrets engines", "auth": "Auth methods", "policies": "Policies", "roles": "Auth roles",
-          "pki": "PKI roles", "database": "Database connections and roles", "transit": "Transit keys",
-          "system": "System settings and groups", "namespaces": "Namespaces"}
+          "users": "Userpass users", "pki": "PKI roles", "database": "Database connections and roles",
+          "transit": "Transit keys", "system": "System settings and groups", "namespaces": "Namespaces"}
+PARENTS = "namespace-path"  # the folder adopting the namespace codified from and those above it
 
 
-def files(c: Codified, *, source: str = "", namespace: str | None = None, provider_namespace: str | None = None,
-          folders: list[str] | None = None) -> dict[str, str]:
-    """File name -> text. `namespace`: the one the README says to set in VAULT_NAMESPACE; `provider_namespace`:
-    one written in the provider block instead. `folders`: the namespaces below, each in its own folder."""
-    provider = f'provider "vault" {{\n  namespace = {literal(provider_namespace)}\n}}' if provider_namespace else 'provider "vault" {}'
-    out = {"versions.tf": f'''terraform {{
+def _versions(providers: str) -> str:
+    return f'''terraform {{
   required_version = "{TOOL_VERSION}"
   required_providers {{
     vault = {{
@@ -833,8 +881,20 @@ def files(c: Codified, *, source: str = "", namespace: str | None = None, provid
 }}
 
 # The address and token come from VAULT_ADDR and VAULT_TOKEN.
-{provider}
-'''}
+{providers}
+'''
+
+
+def _provider(namespace: str | None, alias: str = "") -> str:
+    attrs: Attrs = ([("alias", alias)] if alias else []) + ([("namespace", namespace)] if namespace else [])
+    return f'provider "vault" {{\n{_body(attrs)}\n}}' if attrs else 'provider "vault" {}'
+
+
+def files(c: Codified, *, source: str = "", namespace: str | None = None, folders: list[str] | None = None,
+          parents: bool = False) -> dict[str, str]:
+    """File name -> text. `namespace`: the one the provider block names. `folders`: the namespaces below,
+    each in its own folder. `parents`: whether there's a namespace-path folder (the README says so)."""
+    out = {"versions.tf": _versions(_provider(namespace))}
     for kind, name in _FILES.items():
         rs = [r for r in c.resources if r.kind == kind]
         if rs:
@@ -844,13 +904,29 @@ def files(c: Codified, *, source: str = "", namespace: str | None = None, provid
                              + "\n".join(r.import_hcl() for r in c.resources))
     if c.secrets:
         out["variables.tf"] = ("# Secrets Vault doesn't return. Left null, Vault keeps the one it has.\n"
-                               "# To set one, give its value and raise its version.\n\n"
-                               + "\n".join(_variables(x) for x in c.secrets))
-    out["README.md"] = _readme(c, source=source, namespace=namespace, folders=folders or [])
+                               "# To set one, give its value and raise its version.\n"
+                               + ("# A userpass password has no default: see README.md before giving one.\n"
+                                  if any(x.required for x in c.secrets) else "")
+                               + "\n" + "\n".join(_variables(x) for x in c.secrets))
+    out["README.md"] = _readme(c, source=source, namespace=namespace, folders=folders or [], parents=parents)
     return out
 
 
 def _variables(x: Secret) -> str:
+    if x.required:
+        return f'''variable "{x.variable}" {{
+  description = {literal(x.description + ": needed by every plan, and set on the user whenever OpenTofu changes it")}
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+}}
+
+variable "{x.variable}_version" {{
+  description = {literal(f"Raise this to write a new {x.variable}")}
+  type        = number
+  default     = null
+}}
+'''
     return f'''variable "{x.variable}" {{
   description = {literal(x.description)}
   type        = string
@@ -875,9 +951,12 @@ def _version() -> str:
         return "dev"
 
 
-def _readme(c: Codified, *, source: str, namespace: str | None, folders: list[str]) -> str:
+def _readme(c: Codified, *, source: str, namespace: str | None, folders: list[str], parents: bool) -> str:
     date = time.strftime("%Y-%m-%d", time.gmtime())
     rows = "\n".join(f"| `{_FILES[k]}` | {LABELS[k]}: {n} |" for k, n in c.counts.items())
+    users = [x for x in c.secrets if x.required]
+    where = (f"\n`versions.tf` names the namespace, `{namespace}`, in the provider block: VAULT_NAMESPACE isn't needed, and is "
+             "ignored if set. The token must be valid there (from that namespace, or one above it).\n" if namespace else "")
     parts = [f'''# {source or "Vault"} as OpenTofu
 
 Generated by Lockstep {_version()} on {date}. It describes what this Vault has now, and adopts it: the first plan
@@ -892,11 +971,11 @@ imports {len(c.resources)} object{"" if len(c.resources) == 1 else "s"} and chan
 Needs OpenTofu or Terraform 1.11 or newer.
 
 ```sh
-export VAULT_ADDR=https://vault.example.com   # and VAULT_TOKEN{", and VAULT_NAMESPACE=" + namespace if namespace else ""}
+export VAULT_ADDR=https://vault.example.com   # and VAULT_TOKEN{" (and each userpass password: see below)" if users else ""}
 tofu init
 tofu plan
 ```
-
+{where}
 Add a `backend` block first if your team keeps state somewhere shared.
 
 **Check the plan before applying.** It should say *{len(c.resources)} to import, 0 to add, 0 to change, 0 to destroy*.
@@ -907,22 +986,79 @@ Secrets engines, auth methods and Transit keys have `prevent_destroy`, because d
 Audit devices have it too, because without one Vault stops logging requests.
 It only guards a block that's still there: deleting the whole block lets OpenTofu destroy the object.
 ''']
+    if parents:
+        parts.append(f"## The namespaces above\n\n`{PARENTS}/` adopts this namespace and each one above it, with its own state. "
+                     "Nothing here needs it on this Vault. To build this configuration on a Vault that doesn't have them, "
+                     f"apply `{PARENTS}/` there first. Leave it alone where another configuration owns those namespaces: two states "
+                     "managing one namespace undo each other's changes.\n")
     if folders:
         parts.append("## Namespaces\n\nThe namespaces below this one each have a folder, with their own state: run `tofu init` and "
-                     "`tofu plan` in each the same way. Its `versions.tf` names the namespace, so leave VAULT_NAMESPACE as it is "
-                     "here. This folder's `namespaces.tf` adopts the namespaces themselves.\n\n"
+                     "`tofu plan` in each the same way. Its `versions.tf` names the namespace. "
+                     "This folder's `namespaces.tf` adopts the namespaces themselves.\n\n"
                      + "".join(f"- `{f}/`\n" for f in folders))
-    if c.secrets:
+    if users:
+        parts.append("## Userpass users\n\nVault never returns a password, so none is here. The provider needs one for every user, "
+                     "so each has a variable without a default, and `tofu plan` asks for it. Set them as `TF_VAR_<name>` "
+                     "(ephemeral: OpenTofu doesn't keep them in state).\n\n"
+                     "- **Adopting** (the first plan and apply) imports each user and doesn't change its password, whatever you give.\n"
+                     "- **Any later change to a user** (its policies, TTLs, anything) also sets its password to the variable's value, "
+                     "and resets it if that isn't the current password. Give each user's real password, or a new one you mean to set and "
+                     "tell them.\n"
+                     "- **On a new Vault**, each user is created with the password given.\n"
+                     "- **The user you sign in with** may be among them: a change to it sets your own password, and deleting its block "
+                     "deletes the user, and with it your way in. Keep another way to sign in.\n\n"
+                     + "\n".join(f"- `{x.variable}`: {x.description}" for x in users) + "\n")
+    others = [x for x in c.secrets if not x.required]
+    if others:
         parts.append("## Secrets\n\nVault doesn't return these, so they aren't here. Vault keeps the ones it has until you set "
                      "a variable and raise its version (`variables.tf`). They're write-only: OpenTofu doesn't keep them in state.\n\n"
                      "Set them before changing anything else on the same object: some engines want the secret again with any change.\n\n"
-                     + "\n".join(f"- `{x.variable}`: {x.description}" for x in c.secrets) + "\n")
+                     + "\n".join(f"- `{x.variable}`: {x.description}" for x in others) + "\n")
     parts.append("## Not included\n\n" + "".join(f"- `{x['path']}`: {x['reason']}\n" for x in c.left_out)
                  + "- Identity entities, token roles, MFA, quota exemptions and other system settings\n")
     if c.missing:
         parts.append("## Couldn't be read\n\nThe token was missing these rights, so some objects aren't here:\n\n"
                      + "\n".join(f"- {m}" for m in c.missing) + "\n")
     return "\n".join(parts)
+
+
+def _parent_files(chain: list[tuple[str, dict | None]], source: str) -> dict[str, str]:
+    """The namespace-path folder: a `vault_namespace` for each namespace on the way down, each
+    through a provider for the namespace it's in."""
+    providers, resources = [_provider(None)], []
+    prev: Resource | None = None
+    for full, meta in chain:
+        up, _, name = full.rpartition("/")
+        attrs: Attrs = []
+        r = Resource("namespaces", f"sys/namespaces/{full}", "vault_namespace", _tf_name(full.replace("/", "_")), name, attrs,
+                     protect=True, provider=f"vault.{_tf_name(up.replace('/', '_'))}" if up else "")
+        if r.provider:
+            attrs += [("provider", Ref(r.provider)), ("depends_on", Ref(f"[{prev.address}]"))]  # type: ignore[union-attr]
+            providers.append(_provider(up, _tf_name(up.replace("/", "_"))))
+        attrs.append(("path", name))
+        _set(attrs, "custom_metadata", dict(sorted((meta or {}).items())))
+        resources.append(r)
+        prev = r
+    unread = [full for full, meta in chain if meta is None]
+    readme = f'''# The namespaces {chain[-1][0]} is in
+
+Generated by Lockstep {_version()} with the configuration one folder up ({source or "Vault"}). It adopts
+{", ".join(f"`{f}`" for f, _ in chain)}, from the top, with its own state, and each has `prevent_destroy`.
+
+On this Vault, nothing needs it. On a Vault that doesn't have these namespaces, apply it before the
+configuration one folder up. Leave it out where another configuration owns them: two states managing one
+namespace undo each other's changes.
+
+The token (VAULT_TOKEN) must be able to manage namespaces from the root down: one from inside
+`{chain[-1][0]}` can't see the namespaces above it.
+'''
+    if unread:
+        readme += ("\nCustom metadata couldn't be read for " + ", ".join(f"`{f}`" for f in unread)
+                   + ", so it's left as it is: add `custom_metadata` to set it.\n")
+    return {"versions.tf": _versions("\n\n".join(providers)), "namespaces.tf": "\n".join(r.hcl() for r in resources),
+            "imports.tf": "# Adopts the namespaces into state. Delete this file after the first apply.\n\n"
+                          + "\n".join(r.import_hcl() for r in resources),
+            "README.md": readme}
 
 
 @dataclass
@@ -992,11 +1128,13 @@ def tree_files(t: Tree, *, source: str = "") -> dict[str, str]:
         return {}
     base, *rest = t.parts
     folders = [s.path for s, c in rest if c.resources]
-    out = files(base[1], source=source, namespace=base[0].namespace, folders=folders)
+    out = files(base[1], source=source, namespace=base[0].namespace, folders=folders, parents=bool(base[0].parents))
     for s, c in rest:
         if c.resources:
             out |= {f"{s.path}/{name}": body for name, body in
-                    files(c, source=f"{source or 'Vault'}, namespace {s.namespace}", provider_namespace=s.namespace).items()}
+                    files(c, source=f"{source or 'Vault'}, namespace {s.namespace}", namespace=s.namespace).items()}
+    if base[0].parents:
+        out |= {f"{PARENTS}/{name}": body for name, body in _parent_files(base[0].parents, source).items()}
     return out
 
 

@@ -4,6 +4,8 @@ import type { ProfileRef } from "../profiles";
 import type { Connection, DriftBaseline, LoadedFile, MatrixCell, MatrixCellStatus, MatrixResult, Profile, SideSelection } from "../types";
 import { FileLoader } from "./FileLoader";
 import { MountSelect } from "./MountSelect";
+import { connName } from "../namespace";
+import { NamespaceBadge } from "./NamespaceBadge";
 
 /** One environment compared with the baseline: where it is and which profile pairs it. */
 export interface MatrixEnvSetup {
@@ -167,7 +169,7 @@ export function MatrixView({ connections, files, onFile, left, right, shared, pe
                     }}>
               <option value="">Choose…</option>
               {connections.length > 0 && <optgroup label="Signed in">
-                {connections.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.display_name || c.auth_method}</option>)}
+                {connections.map((c) => <option key={c.id} value={c.id}>{connName(c)} · {c.display_name || c.auth_method}</option>)}
               </optgroup>}
               {files.length > 0 && <optgroup label="Export files">
                 {files.map((f) => <option key={f.id} value={`${FILE}${f.id}`}>{f.name} (export file)</option>)}
@@ -205,7 +207,7 @@ export function MatrixView({ connections, files, onFile, left, right, shared, pe
                 <select value={known(e.connId) ? e.connId! : ""} aria-label={`Environment ${i + 1} connection`}
                         onChange={(ev) => update(e.id, { connId: ev.target.value || null, mount: null })}>
                   <option value="">Choose…</option>
-                  {connections.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.display_name || c.auth_method}</option>)}
+                  {connections.map((c) => <option key={c.id} value={c.id}>{connName(c)} · {c.display_name || c.auth_method}</option>)}
                 </select>
               </label>
               {known(e.connId) ? <MountSelect connId={e.connId!} mount={e.mount} kv1 onChange={(m) => update(e.id, { mount: m })} />
@@ -283,12 +285,17 @@ export function MatrixView({ connections, files, onFile, left, right, shared, pe
       </section>
 
       {error && <div className="notice error" role="alert">{error}</div>}
-      {result && <MatrixGrid result={result} onOpen={(i) => onOpenPair(baseline, envs[i])} onCsv={downloadCsv} />}
+      {result && <MatrixGrid result={result} onOpen={(i) => onOpenPair(baseline, envs[i])} onCsv={downloadCsv}
+                             namespaces={envs.map((e) => connections.find((c) => c.id === e.connId)?.namespace ?? null)} />}
     </div>
   );
 }
 
-function MatrixGrid({ result, onOpen, onCsv }: { result: MatrixResult; onOpen: (i: number) => void; onCsv: () => void }) {
+function MatrixGrid({ result, onOpen, onCsv, namespaces }: {
+  result: MatrixResult; onOpen: (i: number) => void; onCsv: () => void;
+  /** Each environment's namespace, in order (the result is cleared when the environments change) */
+  namespaces: (string | null)[];
+}) {
   const s = result.summary;
   const b = result.baseline;
   return (
@@ -319,6 +326,7 @@ function MatrixGrid({ result, onOpen, onCsv }: { result: MatrixResult; onOpen: (
                 {result.environments.map((e, i) => (
                   <th scope="col" key={e.name} className="matrix-col">
                     <span className="matrix-env-name">{e.name}</span>
+                    <NamespaceBadge ns={namespaces[i]} />
                     <span className="subtle mono">{e.mount}{e.prefix ? `/${e.prefix}` : ""}</span>
                     {e.accepted && <span className="subtle matrix-accepted-note" title={e.accepted_unused ? `${e.accepted_unused} accepted differences aren't there any more` : undefined}>
                       accepted: {e.accepted}{e.accepted_signer ? `, signed by ${e.accepted_signer}` : ""}{e.accepted_unused ? ` · ${e.accepted_unused} resolved` : ""}</span>}

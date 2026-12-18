@@ -150,8 +150,8 @@ def check_signin_throttle(settings: Settings, keys: list[str]) -> None:
 
 
 def client_for(conn: Connection, settings: Settings, namespace: str | None = None) -> VaultClient:
-    """A client for the connection, or with its token in another namespace (in full)."""
-    return VaultClient(conn.url, settings, token=conn.token, namespace=namespace or conn.namespace,
+    """A client for the connection, or with its token in another namespace (in full; "" is the root)."""
+    return VaultClient(conn.url, settings, token=conn.token, namespace=conn.namespace if namespace is None else namespace,
                        custom=conn.preset_id is None and conn.custom)
 
 

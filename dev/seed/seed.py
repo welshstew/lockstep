@@ -517,14 +517,17 @@ def configure_ldap_auth(v: Vault) -> None:
 
 # Namespaces (OpenBao, Vault Enterprise): team-a and team-a/apps on both sides, team-b only on
 # A and team-c only on B, each with its own app-config mount, users and policies (tofu/access), and
-# drift between the sides, for comparing a namespace with its counterpart.
+# drift between the sides, for comparing a namespace with its counterpart. And one product in two
+# places on the same server, exampleproduct and exampleorg/examplegroup/exampleproduct, each with a
+# secret-engine mount, for comparing namespaces that end in the same name.
 def seed_namespaces(v: Vault) -> list[str]:
     """Creates the namespaces and their data; returns them, for tofu/access."""
     if not v.has_namespaces():
         print(f"[{v.name}] no namespaces on this server: skipped")
         return []
     a = v.name == "vault-a"
-    spaces = ["team-a", "team-a/apps", "team-b" if a else "team-c"]
+    spaces = ["team-a", "team-a/apps", "team-b" if a else "team-c",
+              "exampleproduct", "exampleorg", "exampleorg/examplegroup", "exampleorg/examplegroup/exampleproduct"]
     for ns in spaces:
         parent, _, child = ns.rpartition("/")
         where = v.in_namespace(parent) if parent else v
@@ -549,6 +552,17 @@ def seed_namespaces(v: Vault) -> list[str]:
     apps.kv_put("app-config", "web/config", {"base_url": "https://web.team-a.internal", "timeout_ms": 3000})
     apps.kv_put("app-config", "web/feature-flags", {"beta_checkout": "true" if a else "false", "dark_mode": "true"})
     v.in_namespace("team-b" if a else "team-c").kv_put("app-config", "service/config", {"owner": "team-b" if a else "team-c"})
+    # The org's copy of exampleproduct has moved on: a new endpoint, a rotated key, and a feature flag only it has
+    for ns, org in (("exampleproduct", False), ("exampleorg/examplegroup/exampleproduct", True)):
+        n = v.in_namespace(ns)
+        n.mount_kv("secret-engine", description=f"exampleproduct secrets ({ns})")
+        n.kv_put("secret-engine", "api/config", {"endpoint": "https://api.example.org/v2" if org else "https://api.example.com/v1",
+                                                 "timeout_ms": "5000"})
+        n.kv_put("secret-engine", "api/credentials", {"client_id": "exampleproduct",
+                                                      "client_secret": "org-rotated-secret" if org else "standalone-secret"})
+        n.kv_put("secret-engine", "db/connection", {"host": "db.exampleproduct.internal", "port": "5432", "user": "product"})
+        if org:
+            n.kv_put("secret-engine", "features/flags", {"new_checkout": "true"})
     print(f"[{v.name}] namespaces ready: {', '.join(spaces)}")
     return spaces
 

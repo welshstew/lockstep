@@ -115,7 +115,7 @@ def test_codify_with_child_namespaces(client):
     out, fs = codified(client, root)  # without: only the namespace it's in, as before
     assert not any("/" in f for f in fs) and "namespaces.tf" not in fs
 
-    out, fs = codified(client, root, namespaces=True, ignore=["sys/namespaces/team-c"])
+    out, fs = codified(client, root, namespaces=True, ignore=["sys/namespaces/team-c", "sys/namespaces/example*"])
     assert 'path = "team-a"' in fs["namespaces.tf"] and '"team-c"' not in fs["namespaces.tf"]
     assert 'namespace = "team-a"' in fs["team-a/versions.tf"] and 'path = "apps"' in fs["team-a/namespaces.tf"]
     assert 'namespace = "team-a/apps"' in fs["team-a/apps/versions.tf"]

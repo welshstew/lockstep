@@ -678,7 +678,8 @@ async def compare(body: CompareRequest, session: Sess, settings: Conf):
 
 class CodifyRequest(BaseModel):
     conn_id: str
-    kinds: list[Literal["mounts", "auth", "policies", "roles", "pki", "database", "transit", "system"]] | None = None  # None: all
+    # None: all but users (userpass users, only when asked for)
+    kinds: list[Literal["mounts", "auth", "policies", "roles", "pki", "database", "transit", "system", "users"]] | None = None
     ignore: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=list, max_length=100)
     namespaces: bool = False  # every namespace below this one too, each in its own folder
 

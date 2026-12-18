@@ -3,6 +3,7 @@ import { api } from "../api";
 import { approvalsNeeded, downloadReport, downloadUndoPlan, isUndoPlan, planFileName, saveFile, vaultLabel } from "../plans";
 import { absoluteTime } from "../time";
 import type { Connection, PlanApplyResult, PlanCheck, PlanCheckStatus, SyncPlan, UndoApplyResult, UndoCheck, UndoPlan } from "../types";
+import { connName } from "../namespace";
 
 interface Props {
   connections: Connection[];
@@ -301,7 +302,7 @@ export function PlansView({ connections, leftConnId, rightConnId, readOnly }: Pr
                     Planned by {v.identity || "unknown"}{v.entity_id && <span className="mono"> · entity {v.entity_id.slice(0, 8)}</span>}
                   </div>
                   <div className={ok ? "subtle" : "notice warn"}>
-                    {conn ? <>Connected as {conn.display_name || conn.auth_method} to {conn.name}{!ok && <>: connect this side to <strong>{vaultLabel(v)}</strong></>}</>
+                    {conn ? <>Connected as {conn.display_name || conn.auth_method} to {connName(conn)}{!ok && <>: connect this side to <strong>{vaultLabel(v)}</strong></>}</>
                       : <>Connect this side (above) to <strong>{vaultLabel(v)}</strong></>}
                   </div>
                 </div>

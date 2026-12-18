@@ -19,7 +19,8 @@ from . import codify, tofu
 from .codify import Block, Ref, Source
 from .policy.roles import FIELDS, TF_RESOURCE, seconds
 
-KINDS = tuple(k for k in codify.KINDS if k != "policies")  # `policy diff --tofu-state` does policies
+# `policy diff --tofu-state` does policies; userpass users aren't compared (codify writes them only when asked)
+KINDS = tuple(k for k in codify.KINDS if k not in ("policies", "users"))
 STATUSES = ("equal", "different", "missing", "unmanaged", "not_compared", "error")
 HIDDEN = "(holds a password)"
 

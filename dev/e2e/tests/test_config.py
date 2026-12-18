@@ -155,3 +155,24 @@ def test_download_as_opentofu(page, sandbox, vault_a, tmp_path):
         expect(panel.get_by_role("status")).to_contain_text("Secrets engines:")
     finally:
         vault_a.c.delete(f"sys/mounts/{tag}")
+
+
+def test_download_userpass_users_as_opentofu_warns_about_passwords(page, tmp_path):
+    sign_in_userpass(page, "left", "alice", vault="Vault A")
+    page.get_by_role("tab", name="Configuration").click()
+    panel = page.get_by_role("region", name="Download as OpenTofu")
+    panel.get_by_role("button", name="Download as OpenTofu").click()
+    users = panel.get_by_label("Userpass users")
+    expect(users).not_to_be_checked()  # only when asked for
+    expect(panel.get_by_role("note")).to_have_count(0)
+    users.check()
+    expect(panel.get_by_role("note")).to_contain_text("any later change to a user through OpenTofu also sets its password")
+    for kind in ("Secrets engines", "Policies", "Auth roles", "PKI roles", "Database connections and roles", "Transit keys",
+                 "System settings and groups"):
+        panel.get_by_label(kind).uncheck()
+    with page.expect_download() as d:
+        panel.get_by_role("button", name="Download", exact=True).click()
+    d.value.save_as(tmp_path / "x.zip")
+    with zipfile.ZipFile(tmp_path / "x.zip") as z:
+        tf, readme = z.read("opentofu/users.tf").decode(), z.read("opentofu/README.md").decode()
+    assert '"alice"' in tf and "password_wo" in tf and "## Userpass users" in readme

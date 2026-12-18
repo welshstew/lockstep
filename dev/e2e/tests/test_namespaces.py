@@ -31,6 +31,28 @@ def test_compare_two_namespaces(page):
     expect(page.locator(".secret-path", has_text="service/config")).to_have_count(1)
 
 
+def test_two_namespaces_ending_in_the_same_name_are_told_apart(page):
+    """exampleproduct and exampleorg/examplegroup/exampleproduct, on one server, each with secret-engine."""
+    page.get_by_role("tab", name="Compare", exact=True).click()
+    sign_in_userpass(page, "left", "alice", vault="Vault B", namespace="exampleproduct")
+    sign_in_userpass(page, "right", "alice", vault="Vault B", namespace="exampleorg/examplegroup/exampleproduct")
+    nested = "exampleorg/examplegroup/exampleproduct"
+    for which, ns in (("left", "exampleproduct"), ("right", nested)):
+        card = side(page, which)
+        expect(card.locator(".conn-chip .ns-badge")).to_have_text(f"namespace {ns}")
+        expect(card.get_by_role("combobox").first.locator("option:checked")).to_contain_text(f"Vault B · namespace {ns} ·")
+    choose_mount(page, "left", "secret-engine")
+    choose_mount(page, "right", "secret-engine")
+    page.get_by_role("button", name=re.compile(r"^\s*Compare$")).click()
+    head = page.locator(".cols-head")
+    expect(head.locator(".l")).to_have_text("Vault B · namespace exampleproduct · secret-engine")
+    expect(head.locator(".r")).to_have_text(f"Vault B · namespace {nested} · secret-engine")
+    expect(page.locator(".secret-path", has_text="features/flags")).to_have_count(1)  # only in the org's copy
+    page.get_by_role("tab", name="Browse").click()
+    pane = page.get_by_role("region", name="Connections")
+    expect(pane.locator(".conn-name .ns-badge")).to_have_text(["namespace exampleproduct", f"namespace {nested}"])
+
+
 def test_namespace_picker_moves_a_side_without_signing_in_again(page):
     page.get_by_role("tab", name="Compare", exact=True).click()
     card = side(page, "left")
@@ -67,7 +89,7 @@ def test_download_as_opentofu_with_child_namespaces(page, tmp_path):
     panel = page.get_by_role("region", name="Download as OpenTofu")
     panel.get_by_role("button", name="Download as OpenTofu").click()
     panel.get_by_label("Include child namespaces").check()
-    panel.get_by_label("Objects to leave out").fill("sys/namespaces/team-c")
+    panel.get_by_label("Objects to leave out").fill("sys/namespaces/team-c\nsys/namespaces/example*")
     with page.expect_download() as d:
         panel.get_by_role("button", name="Download", exact=True).click()
     d.value.save_as(tmp_path / "x.zip")

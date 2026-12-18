@@ -7,12 +7,14 @@ import { DestroyDialog } from "./DestroyDialog";
 import type { InspectTarget } from "./Inspector";
 import { formatValue, typeName } from "./ValueCell";
 import { browseUndoWrites, downloadUndo } from "../plans";
+import { NamespaceBadge } from "./NamespaceBadge";
 
 export interface BrowseTarget {
   conn_id: string;
   mount: string;
   prefix: string;
   label: string;
+  namespace?: string | null; // the connection's namespace (Vault Enterprise, OpenBao)
   url?: string | null; // the Vault's address, for snippets
   writes?: "all" | "some" | "none"; // the preset's write policy
   destroy?: boolean; // destroying allowed here
@@ -227,7 +229,7 @@ export function BrowseView({ config, target, reveal, onInspect, onGo }: Props) {
 
       <div className="browse-layout">
         <nav className="card browse-tree" aria-label="Secrets">
-          <div className="tree-head mono">{target.mount}/{root ? `${root}/` : ""}</div>
+          <div className="tree-head mono"><NamespaceBadge ns={target.namespace} />{target.mount}/{root ? `${root}/` : ""}</div>
           {found ? (
             <div>
               <div className="tree-note subtle">
@@ -457,6 +459,7 @@ function SecretPanel({ target, path, config, reveal, stage, onStage, onInspect, 
     <div className="card secret-panel">
       <header className="panel-head">
         <div className="mono crumbs">
+          <NamespaceBadge ns={target.namespace} />
           <span className="subtle">{target.mount}/</span>
           {path.split("/").map((part, i, all) => <span key={i}>{part}{i < all.length - 1 ? <span className="subtle">/</span> : ""}</span>)}
         </div>

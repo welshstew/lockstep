@@ -1032,3 +1032,10 @@ dialog.destroy-dialog { width: min(640px, calc(100vw - 32px)); }
 .codify > .pair-head { padding: 4px 0; flex-wrap: wrap; }
 .codify-body { display: grid; gap: 12px; margin-top: 12px; }
 .codify-kinds { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* A connection inside a namespace (Vault Enterprise, OpenBao): outlined, so it reads as where you are, not a status */
+.ns-badge { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; padding: 0 6px; border: 1px solid var(--border-strong);
+            border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12px; line-height: 18px;
+            font-weight: 500; overflow-wrap: anywhere; white-space: normal; }
+.ns-badge-k { color: var(--text-2); font-weight: 400; }
+.crumbs .ns-badge, .tree-head .ns-badge { margin-right: 6px; vertical-align: 1px; }

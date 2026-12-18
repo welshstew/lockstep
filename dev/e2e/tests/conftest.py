@@ -126,7 +126,7 @@ def sign_in_userpass(page: Page, which: str, username: str, vault: str | None = 
         sel = field(card, "Vault").locator("select")
         sel.select_option(value=sel.locator("option", has_text=vault).first.get_attribute("value"))
     if namespace:
-        card.get_by_label("Namespace").fill(namespace)
+        card.get_by_role("textbox", name=re.compile(r"^Namespace")).fill(namespace)
     card.get_by_role("button", name="Username", exact=True).click()
     card.get_by_label("Username").fill(username)
     card.get_by_label("Password").fill("password")
