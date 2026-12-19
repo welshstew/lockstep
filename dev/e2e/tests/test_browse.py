@@ -153,6 +153,24 @@ def test_edit_waits_for_the_current_value(page, sandbox, vault_a):
     expect(box).to_have_value("2b")
 
 
+def test_an_editor_is_never_empty_and_editable_while_its_value_lands(page, sandbox, vault_a):
+    """Typing into that moment mixed the loaded value into what was typed ("2" + "2b" = "22b")."""
+    vault_a.put("app-config", f"{sandbox}/one", {"k": "1"})
+    open_browse(page, sandbox)
+    tree(page).get_by_role("button", name="one", exact=True).click()
+    panel = page.locator(".secret-panel")
+    expect(panel.get_by_role("button", name="Edit")).to_be_visible()
+    page.evaluate("""() => {
+        window.__emptyEditable = 0;
+        new MutationObserver(() => {
+            for (const t of document.querySelectorAll(".value-editor textarea")) if (!t.readOnly && t.value === "") window.__emptyEditable++;
+        }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    }""")
+    panel.get_by_role("button", name="Edit").click()  # before the values are read: they load now
+    expect(panel.get_by_label("New value for k")).to_have_value("1")
+    assert page.evaluate("window.__emptyEditable") == 0
+
+
 def test_stage_changes_and_review(page, sandbox, vault_a, tmp_path):
     vault_a.put("app-config", f"{sandbox}/one", {"k": "1"})
     vault_a.put("app-config", f"{sandbox}/two", {"k": "2"})

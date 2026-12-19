@@ -5,6 +5,15 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-19
+
+A fix for Browse: typing into a value editor just as the secret's values loaded could save a wrong value.
+
+**Upgrading from 1.8.0:** nothing to change.
+
+### Fixed
+- **Browse:** an editor opened before the secret's values had loaded is filled in the same moment the values arrive. For one frame it was editable and still empty, so typing then could be mixed into the value that landed (`2` + `2b` saved as `22b`).
+
 ## [1.8.0] - 2026-12-18
 
 Namespaces, made visible and exported in full: every connection signed in to a namespace is named with it across the UI, and an OpenTofu download names its namespace in the provider block and can adopt the namespaces above it. Download as OpenTofu can also include userpass users, with a clear warning about what that means for their passwords.

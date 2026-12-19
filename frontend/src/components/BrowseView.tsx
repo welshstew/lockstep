@@ -357,18 +357,18 @@ function SecretPanel({ target, path, config, reveal, stage, onStage, onInspect, 
     if (!needValues || values || !info || info.state !== "present" || info.caps.read === false) return;
     let live = true;
     api.browseValues(target.conn_id, target.mount, path, version)
-      .then((r) => { if (live) setValues(r.data); })
+      .then((r) => {
+        if (!live) return;
+        // Editors opened before the values arrived get them in the same render: one shown editable but
+        // still empty for a moment had typing mixed into the value that then landed
+        setValues(r.data);
+        setEditing((ed) => Object.fromEntries(Object.entries(ed).map(([k, d]) => [k, d.text || d.error !== undefined ? d : {
+          text: asText(r.data[k]), json: typeof r.data[k] !== "string" && r.data[k] !== undefined,
+        }])));
+      })
       .catch((e) => { if (live) setError(`Couldn’t read values: ${(e as Error).message}`); });
     return () => { live = false; };
   }, [needValues, info]); // eslint-disable-line react-hooks/exhaustive-deps -- a new path or version brings new info, which is listed
-
-  // Fill editors that were opened before the values arrived
-  useEffect(() => {
-    if (!values) return;
-    setEditing((ed) => Object.fromEntries(Object.entries(ed).map(([k, d]) => [k, d.text || d.error !== undefined ? d : {
-      text: asText(values[k]), json: typeof values[k] !== "string" && values[k] !== undefined,
-    }])));
-  }, [values]);
 
   const viewingOld = version !== null && version !== info?.current_version;
   const canWrite = writable && !viewingOld && (info?.caps.write !== false || !!info?.caps.patch);
