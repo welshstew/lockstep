@@ -33,7 +33,7 @@ permissions:
   pull-requests: write     # the drift comment
 
 env:
-  RELEASE: v1.8.0          # the action and CLI version under test: the uses: lines below must match it
+  RELEASE: v1.8.1          # the action and CLI version under test: the uses: lines below must match it
   VA: http://127.0.0.1:8200
   VB: http://127.0.0.1:8201
 
@@ -127,7 +127,7 @@ jobs:
 
       - name: The released action, logged in with this job's OIDC token
         id: drift
-        uses: welshstew/lockstep@v1.8.0
+        uses: welshstew/lockstep@v1.8.1
         with:
           left-addr: ${{ env.VA }}
           right-addr: ${{ env.VB }}
@@ -179,7 +179,7 @@ jobs:
       - name: The released action again, on the same pull request
         if: github.event_name == 'pull_request'
         id: again
-        uses: welshstew/lockstep@v1.8.0
+        uses: welshstew/lockstep@v1.8.1
         with:
           left-addr: ${{ env.VA }}
           right-addr: ${{ env.VB }}
@@ -218,7 +218,7 @@ jobs:
       - name: The released action refuses the edited baseline
         id: tampered
         continue-on-error: true
-        uses: welshstew/lockstep@v1.8.0
+        uses: welshstew/lockstep@v1.8.1
         with:
           left-addr: ${{ env.VA }}
           right-addr: ${{ env.VB }}
