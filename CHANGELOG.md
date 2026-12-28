@@ -5,6 +5,12 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-28
+
+A security refresh of the base images. Lockstep itself is unchanged.
+
+**Upgrading from 1.8.1:** nothing to change.
+
 ### Security
 - **Base images:** the latest Red Hat Hardened Image builds, with fixes for high-severity glibc (CVE-2026-146837), expat (CVE-2026-154165) and SQLite (CVE-2026-154739, CVE-2026-154740) issues.
 
