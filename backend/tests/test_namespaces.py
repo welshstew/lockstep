@@ -128,7 +128,8 @@ def test_codify_with_child_namespaces(client):
 def test_codify_from_a_namespace_writes_its_children_in_full(client):
     a = connect(client, "team-a", method="token", token="root-b")["id"]
     _, fs = codified(client, a, namespaces=True)
-    assert 'provider "vault" {}' in fs["versions.tf"] and "VAULT_NAMESPACE=team-a" in fs["README.md"]
+    assert 'provider "vault" {\n  namespace = "team-a"\n}' in fs["versions.tf"]
+    assert "VAULT_NAMESPACE=" not in fs["README.md"] and "`team-a`" in fs["README.md"]
     assert 'namespace = "team-a/apps"' in fs["apps/versions.tf"]
 
 

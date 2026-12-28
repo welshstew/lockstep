@@ -5,9 +5,9 @@
 # have a shell and package tools for build stages. The runtime image is distroless: no
 # shell, no package manager, non-root (65532). That means no shell-form RUN/CMD/HEALTHCHECK
 # in the final stage. Base images are pinned by digest; bump them deliberately.
-ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:b2e7c52d6914b41a39e38666687c3cc91dbf962f13e75f798e6d95ac302d1c5f
-ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:582faaa33278353a411a5123f77ae9324cda84333b1073f8de5e72a2f9ec54cd
-ARG NODE_BUILDER=registry.access.redhat.com/hi/nodejs:24-builder@sha256:0d52db9345b0275ad4ebe05363e28c7ef9b5689c0211916fe9f4c1f061f64c86
+ARG PY_BUILDER=registry.access.redhat.com/hi/python:3.14-builder@sha256:a387dd40474fd084165773f1a07d671715f995e0897fa9b7e72e0b39cbf794ee
+ARG PY_RUNTIME=registry.access.redhat.com/hi/python:3.14@sha256:8aea6abc6fdbed40566910f5c964d2e1d7e7b1eadf1d5ae3939014601437c4dd
+ARG NODE_BUILDER=registry.access.redhat.com/hi/nodejs:24-builder@sha256:029e9dbade3ffad1575eaab82459420db14a07277ebea10569e5dadbb5733364
 
 # The built SPA is the same on every architecture, so build it natively (no emulation in
 # multi-arch builds).

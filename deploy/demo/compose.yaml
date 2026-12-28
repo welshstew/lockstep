@@ -40,7 +40,7 @@ services:
   caddy:
     <<: *common
     # Red Hat Hardened Image, Caddy v2.11 (multi-arch digest)
-    image: registry.access.redhat.com/hi/caddy:2@sha256:32fec369f425f9cfe4896f6e84a4fb3d4b5102c08d8ad363045931f61303c0ae
+    image: registry.access.redhat.com/hi/caddy:2@sha256:e9e26b9c6dae7f540d45c5ae43f547a77cc33543855ee525e4c7e91a5552a857
     environment:
       DEMO_HOST: ${DEMO_HOST:?}
       LOGIN_HOST: ${LOGIN_HOST:?}
@@ -138,7 +138,7 @@ services:
 
   dex:
     <<: *common
-    image: registry.access.redhat.com/hi/dex@sha256:fa327b0a64f1f0b70e84bbd683b6b6063b94b1730a97d525df0d5921d534a65f
+    image: registry.access.redhat.com/hi/dex@sha256:06395f5b0d7536eb30715411f1ecd08f2d4b6c98b0da38c7c57b61614f3d2db4
     user: "65532"
     command: ["serve", "/etc/dex/config.yaml"]
     volumes:

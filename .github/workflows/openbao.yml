@@ -91,7 +91,7 @@ jobs:
         run: |
           $COMPOSE --profile test build tests
           $COMPOSE --profile test run --rm --no-deps tests \
-            python -m pytest -q -p no:cacheprovider -rs --deselect tests/test_k8s_auth.py 2>&1 | tee /tmp/backend.log
+            python -m pytest -q -p no:cacheprovider -rfEs --deselect tests/test_k8s_auth.py 2>&1 | tee /tmp/backend.log
           test "${PIPESTATUS[0]}" -eq 0
 
       - name: Browser tests

@@ -5,6 +5,9 @@ the image, the Helm chart and the app share one version.
 
 ## [Unreleased]
 
+### Security
+- **Base images:** the latest Red Hat Hardened Image builds, with fixes for high-severity glibc (CVE-2026-146837), expat (CVE-2026-154165) and SQLite (CVE-2026-154739, CVE-2026-154740) issues.
+
 ## [1.8.1] - 2026-12-19
 
 A fix for Browse: typing into a value editor just as the secret's values loaded could save a wrong value.
